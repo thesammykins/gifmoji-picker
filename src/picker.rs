@@ -1,7 +1,7 @@
 use crate::{
     klipy,
-    reactions::{self, Reaction},
-    settings::Settings,
+    reactions::{Catalog, Reaction},
+    settings::{Settings, identity},
 };
 use rune::{
     App, AppHandle, AppSpec, Color, Cx, El, Image, ImageCache, Key, KeyEvent, SurfaceFit, TextEdit,
@@ -11,7 +11,16 @@ use rune::{
 use std::sync::mpsc::{self, Receiver};
 
 const PAGE: usize = 5;
+enum Screen {
+    Search,
+    Exclusions,
+    Add { filter: TextEdit, apps: Vec<String> },
+}
+
 struct Picker {
+    screen: Screen,
+    catalog: Catalog,
+    all: Vec<Reaction>,
     settings: Settings,
     handle: AppHandle<Self>,
     query: TextEdit,
@@ -25,6 +34,13 @@ struct Picker {
 }
 
 impl Picker {
+    fn results(&self) -> &[Reaction] {
+        if self.term().is_empty() {
+            &self.all
+        } else {
+            &self.rows
+        }
+    }
     fn term(&self) -> &str {
         self.query
             .text
@@ -43,15 +59,17 @@ impl Picker {
             self.message = "Search KLIPY";
             return;
         }
-        self.rows = reactions::search(self.term(), &self.settings);
-        self.message = if self.rows.is_empty() {
+        if !self.term().is_empty() {
+            self.rows = self.catalog.search(self.term(), usize::MAX);
+        }
+        self.message = if self.results().is_empty() {
             "No matches"
         } else {
             ""
         };
     }
     fn submit(&mut self, tx: &mut Tx) {
-        if let Some(item) = self.rows.get(self.selected) {
+        if let Some(item) = self.results().get(self.selected) {
             tx.copy_then(item.value.clone(), |s: &mut Self, result, _| {
                 if result.is_ok() {
                     s.handle.hide()
@@ -96,7 +114,14 @@ impl Picker {
         true
     }
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        let n = self.rows.len();
+        if !matches!(self.screen, Screen::Search) {
+            if event.key != Key::Escape {
+                return false;
+            }
+            self.back(tx);
+            return true;
+        }
+        let n = self.results().len();
         match event.key {
             Key::Down if n > 0 => self.selected = (self.selected + 1) % n,
             Key::Up if n > 0 => self.selected = (self.selected + n - 1) % n,
@@ -104,13 +129,192 @@ impl Picker {
             Key::Enter => self.submit(tx),
             _ => return false,
         }
+        tx.instant();
         true
     }
+
+    fn back(&mut self, tx: &mut Tx) {
+        tx.instant();
+        self.message = "";
+        if matches!(self.screen, Screen::Add { .. }) {
+            self.screen = Screen::Exclusions;
+        } else {
+            self.screen = Screen::Search;
+            self.refresh();
+            tx.focus("query", false);
+        }
+    }
+
+    fn change_app(&mut self, name: &str, add: bool, tx: &mut Tx) {
+        tx.instant();
+        if self.settings.set_excluded(name, add).is_err() {
+            self.message = "Couldn’t save excluded apps";
+            return;
+        }
+        self.message = "";
+        self.screen = Screen::Exclusions;
+    }
+
+    fn choose_app(&mut self, tx: &mut Tx) {
+        tx.instant();
+        let mut apps: Vec<_> = x_win::get_open_windows()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| w.info.process_id != std::process::id())
+            .map(|w| {
+                if cfg!(windows) || w.info.name.is_empty() {
+                    w.info.exec_name
+                } else {
+                    w.info.name
+                }
+            })
+            .filter(|n| self.can_add(n))
+            .collect();
+        apps.sort_by_cached_key(|n| identity(n));
+        apps.dedup_by(|a, b| identity(a) == identity(b));
+        self.screen = Screen::Add {
+            filter: TextEdit::new(""),
+            apps,
+        };
+        self.message = "";
+        tx.focus("find", false);
+    }
+
+    fn can_add(&self, name: &str) -> bool {
+        let id = identity(name);
+        !id.is_empty()
+            && id != "shrug"
+            && !self
+                .settings
+                .excluded_apps
+                .iter()
+                .any(|app| identity(app) == id)
+    }
+
+    fn choices(&self) -> Vec<String> {
+        let Screen::Add { filter, apps } = &self.screen else {
+            return self.settings.excluded_apps.clone();
+        };
+        let term = identity(&filter.text);
+        let mut names: Vec<_> = apps
+            .iter()
+            .filter(|n| identity(n).contains(&term))
+            .cloned()
+            .collect();
+        if names.is_empty() && self.can_add(&filter.text) {
+            names.push(filter.text.trim().to_owned());
+        }
+        names
+    }
+}
+
+fn exclusions(s: &Picker, t: &tok::Theme, accent: Color) -> El {
+    let adding = matches!(s.screen, Screen::Add { .. });
+    let button = |key: &str, label: &str| {
+        row()
+            .key(key.to_string())
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .h(36.)
+            .px(8.)
+            .center_y()
+            .child(text(label).font(type_::BODY).color(accent))
+    };
+    let mut header = row()
+        .center_y()
+        .h(44.)
+        .child(button("back", if adding { "Cancel" } else { "‹ Back" }).on_press(Picker::back))
+        .child(spacer());
+    if !adding {
+        header = header.child(button("add", "+ Add app").on_press(Picker::choose_app))
+    }
+    let mut panel = col()
+        .w_full()
+        .h_full()
+        .padding(10.)
+        .fill(t.card)
+        .child(header)
+        .child(
+            row().h(40.).center_y().px(8.).child(
+                text(if adding {
+                    "Choose an app"
+                } else {
+                    "Excluded apps"
+                })
+                .font(rune::TextStyle::new(17., 600.))
+                .color(t.text),
+            ),
+        );
+    if let Screen::Add { filter, .. } = &s.screen {
+        panel = panel.child(
+            row().h(38.).center_y().px(8.).child(
+                text_input(filter, type_::BODY.lh(24.))
+                    .single_line()
+                    .key("find")
+                    .label("Find an app")
+                    .placeholder("Find an app", t.text_secondary)
+                    .color(t.text)
+                    .grow(1.)
+                    .on_edit(|s: &mut Picker| match &mut s.screen {
+                        Screen::Add { filter, .. } => filter,
+                        _ => unreachable!(),
+                    })
+                    .on_submit(|s: &mut Picker, tx| {
+                        if let Some(name) = s.choices().first() {
+                            s.change_app(name, true, tx)
+                        }
+                    }),
+            ),
+        );
+    }
+    let names = s.choices();
+    let mut list = col().key("apps").grow(1.).scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    });
+    if names.is_empty() {
+        list = list.child(
+            row().px(8.).h(42.).center_y().child(
+                text(if adding {
+                    "No matching apps"
+                } else {
+                    "No excluded apps"
+                })
+                .color(t.text_secondary),
+            ),
+        )
+    }
+    for (i, name) in names.into_iter().enumerate() {
+        let action = if adding { "Add" } else { "Remove" };
+        list = list.child(
+            row()
+                .h(42.)
+                .center_y()
+                .px(8.)
+                .child(text(&name).font(type_::BODY).color(t.text).truncate_fade())
+                .child(spacer())
+                .child(
+                    button(&format!("app-{i}"), action)
+                        .label(format!("{action} {name}"))
+                        .on_press(move |s: &mut Picker, tx: &mut Tx| {
+                            s.change_app(&name, adding, tx)
+                        }),
+                ),
+        );
+    }
+    panel = panel.child(list);
+    if !s.message.is_empty() {
+        panel = panel.child(text(s.message).color(t.text))
+    }
+    panel
 }
 
 fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
     let dark = cx.system_dark();
     let t = tok::theme(dark);
+    if !matches!(s.screen, Screen::Search) {
+        return exclusions(s, &t, tok::accent(0, dark));
+    }
     let mut panel = col()
         .w_full()
         .h_full()
@@ -118,22 +322,47 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
         .gap(2.)
         .fill(t.card)
         .child(
-            row().h(42.).center_y().px(10.).child(
-                text_input(&s.query, type_::BODY.lh(26.))
-                    .key("query")
-                    .label("Search reactions")
-                    .single_line()
-                    .grow(1.)
-                    .color(t.text)
-                    .placeholder("Search reactions", t.text_secondary)
-                    .on_edit(|s: &mut Picker| &mut s.query)
-                    .on_input_change(|s: &mut Picker, _| s.refresh())
-                    .on_input_key(Picker::key)
-                    .on_submit(Picker::submit),
-            ),
+            row()
+                .h(42.)
+                .center_y()
+                .px(10.)
+                .child(
+                    text_input(&s.query, type_::BODY.lh(26.))
+                        .key("query")
+                        .label("Search reactions")
+                        .single_line()
+                        .grow(1.)
+                        .color(t.text)
+                        .placeholder("Search reactions", t.text_secondary)
+                        .on_edit(|s: &mut Picker| &mut s.query)
+                        .on_input_change(|s: &mut Picker, _| s.refresh())
+                        .on_input_key(Picker::key)
+                        .on_submit(Picker::submit),
+                )
+                .child(
+                    row()
+                        .key("exclusions")
+                        .role("button")
+                        .label("Excluded apps")
+                        .focusable(true)
+                        .center_y()
+                        .h(34.)
+                        .px(6.)
+                        .child(
+                            text("Excluded apps")
+                                .font(type_::LABEL)
+                                .color(t.text_secondary),
+                        )
+                        .on_press(|s: &mut Picker, tx: &mut Tx| {
+                            tx.instant();
+                            s.pending = None;
+                            s.message = "";
+                            s.screen = Screen::Exclusions;
+                        }),
+                ),
         );
     for (i, item) in s
-        .rows
+        .results()
         .iter()
         .enumerate()
         .skip(s.selected / PAGE * PAGE)
@@ -216,6 +445,7 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                     .color(t.text_secondary),
                 )
                 .on_press(|s: &mut Picker, tx: &mut Tx| {
+                    tx.instant();
                     s.query = TextEdit::new(&format!("{}gif {}", s.settings.trigger, s.term()));
                     s.refresh();
                     tx.focus("query", true);
@@ -251,7 +481,11 @@ pub fn run(settings: Settings) {
     app.init(move || {
         let mut query = TextEdit::new("");
         query.focused = true;
+        let catalog = Catalog::new(&settings);
         let mut s = Picker {
+            screen: Screen::Search,
+            all: catalog.search("", usize::MAX),
+            catalog,
             settings,
             handle,
             query,
@@ -270,6 +504,8 @@ pub fn run(settings: Settings) {
         if !s.settings.permits_foreground() {
             return;
         }
+        tx.instant();
+        s.screen = Screen::Search;
         s.query = TextEdit::new("");
         s.query.focused = true;
         s.refresh();

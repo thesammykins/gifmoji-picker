@@ -59,46 +59,95 @@ fn fold(s: &str) -> String {
     s.replace(['-', '_', ' '], "")
 }
 
-pub fn search(query: &str, settings: &Settings) -> Vec<Reaction> {
-    let term = fold(query);
-    let mut found = Vec::new();
-    let mut add = |name: &str, value: &str, keywords: &str| {
-        let key = fold(name);
-        let rank = if key == term || query == value {
-            0
-        } else if key.starts_with(&term) {
-            1
-        } else if key.contains(&term) || fold(keywords).contains(&term) {
-            2
-        } else {
-            return;
+struct Entry {
+    reaction: Reaction,
+    key: String,
+    aliases: Vec<(&'static str, String)>,
+    keywords: String,
+}
+
+pub struct Catalog(Vec<Entry>);
+
+impl Catalog {
+    pub fn new(settings: &Settings) -> Self {
+        let mut entries = Vec::new();
+        let mut add = |name: &str, value: &str, aliases, keywords: &str| {
+            entries.push(Entry {
+                reaction: Reaction {
+                    name: name.into(),
+                    value: value.into(),
+                },
+                key: fold(name),
+                aliases,
+                keywords: fold(keywords),
+            });
         };
-        found.push((
-            rank,
-            Reaction {
+        for (name, value) in &settings.shortcuts {
+            add(name, value, vec![], "");
+        }
+        for emoji in emojis::iter() {
+            let chosen = emoji
+                .skin_tones()
+                .and_then(|mut tones| tones.nth(settings.skin_tone))
+                .unwrap_or(emoji);
+            let aliases = emoji.shortcodes().skip(1).map(|a| (a, fold(a))).collect();
+            add(
+                emoji.shortcode().unwrap_or(emoji.name()),
+                chosen.as_str(),
+                aliases,
+                emoji.name(),
+            );
+        }
+        for &(name, value) in FACES {
+            add(name, value, vec![], "");
+        }
+        Self(entries)
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Vec<Reaction> {
+        if query.is_empty() {
+            return self
+                .0
+                .iter()
+                .take(limit)
+                .map(|e| e.reaction.clone())
+                .collect();
+        }
+        let term = fold(query);
+        let mut exact = vec![];
+        let mut prefix = vec![];
+        let mut other = vec![];
+        for entry in &self.0 {
+            let (bucket, name) = if entry.key == term || entry.reaction.value == query {
+                (&mut exact, entry.reaction.name.as_str())
+            } else if let Some((alias, _)) = entry.aliases.iter().find(|(_, key)| *key == term) {
+                (&mut exact, *alias)
+            } else if prefix.len() >= limit {
+                continue;
+            } else if entry.key.starts_with(&term) {
+                (&mut prefix, entry.reaction.name.as_str())
+            } else if let Some((alias, _)) =
+                entry.aliases.iter().find(|(_, key)| key.starts_with(&term))
+            {
+                (&mut prefix, *alias)
+            } else if other.len() < limit
+                && (entry.key.contains(&term) || entry.keywords.contains(&term))
+            {
+                (&mut other, entry.reaction.name.as_str())
+            } else {
+                continue;
+            };
+            bucket.push((name, &entry.reaction.value));
+        }
+        exact
+            .into_iter()
+            .chain(prefix)
+            .chain(other)
+            .take(limit)
+            .map(|(name, value)| Reaction {
                 name: name.into(),
-                value: value.into(),
-            },
-        ));
-    };
-    for (name, value) in &settings.shortcuts {
-        add(name, value, "")
+                value: value.clone(),
+            })
+            .collect()
     }
-    for emoji in emojis::iter() {
-        let alias = emoji
-            .shortcodes()
-            .find(|a| fold(a).starts_with(&term))
-            .or_else(|| emoji.shortcode())
-            .unwrap_or(emoji.name());
-        let chosen = emoji
-            .skin_tones()
-            .and_then(|mut tones| tones.nth(settings.skin_tone))
-            .unwrap_or(emoji);
-        add(alias, chosen.as_str(), emoji.name());
-    }
-    for &(name, value) in FACES {
-        add(name, value, "")
-    }
-    found.sort_by_key(|(rank, _)| *rank);
-    found.into_iter().map(|(_, reaction)| reaction).collect()
 }

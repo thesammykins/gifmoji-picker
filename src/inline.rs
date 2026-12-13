@@ -1,5 +1,5 @@
 use crate::{
-    reactions::{self, Reaction},
+    reactions::{Catalog, Reaction},
     settings::Settings,
 };
 use ibus_engine::ibus::{
@@ -14,9 +14,13 @@ impl IBusFactory<Engine> for Factory {
         if name != "shrug" {
             return Err(name);
         }
+        let settings = Settings::load().map_err(|e| e.to_string())?;
         Ok(Engine {
-            settings: Settings::load().map_err(|e| e.to_string())?,
-            ..Engine::default()
+            catalog: Catalog::new(&settings),
+            settings,
+            pending: String::new(),
+            matches: vec![],
+            selected: 0,
         })
     }
 }
@@ -33,8 +37,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     })
 }
 
-#[derive(Default)]
 struct Engine {
+    catalog: Catalog,
     settings: Settings,
     pending: String,
     matches: Vec<Reaction>,
@@ -143,8 +147,7 @@ impl IBusEngine for Engine {
                     .strip_prefix(&self.settings.trigger)
                     .filter(|t| !t.is_empty())
                 {
-                    self.matches = reactions::search(term, &self.settings);
-                    self.matches.truncate(5);
+                    self.matches = self.catalog.search(term, 5);
                     if self.matches.is_empty() {
                         self.finish(&se, None).await?;
                         return Ok(true);
@@ -168,6 +171,17 @@ impl IBusEngine for Engine {
     async fn reset(&mut self, se: SignalEmitter<'_>, _: &ObjectServer) -> fdo::Result<()> {
         self.clear();
         self.display(&se).await
+    }
+    async fn focus_in(&mut self, _: SignalEmitter<'_>, _: &ObjectServer) -> fdo::Result<()> {
+        if let Ok(updated) = Settings::load() {
+            if updated.skin_tone != self.settings.skin_tone
+                || updated.shortcuts != self.settings.shortcuts
+            {
+                self.catalog = Catalog::new(&updated);
+            }
+            self.settings = updated;
+        }
+        Ok(())
     }
     async fn focus_out(&mut self, se: SignalEmitter<'_>, server: &ObjectServer) -> fdo::Result<()> {
         self.reset(se, server).await

@@ -2,6 +2,30 @@ use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
+const OLD_DEFAULTS: [&str; 5] = [
+    "Discord",
+    "DiscordCanary",
+    "DiscordPTB",
+    "com.discordapp.Discord",
+    "com.hnc.Discord",
+];
+
+pub fn identity(name: &str) -> String {
+    let lower = name.trim().to_lowercase();
+    let id = lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".app"))
+        .unwrap_or(&lower)
+        .replace(' ', "");
+    match id.as_str() {
+        "discordcanary" | "discordptb" | "com.discordapp.discord" | "com.hnc.discord" => {
+            "discord".into()
+        }
+        "com.slack.slack" | "com.tinyspeck.slackmacgap" => "slack".into(),
+        _ => id,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -16,15 +40,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             hotkey: "ctrl+shift+space".into(),
-            excluded_apps: [
-                "Discord",
-                "DiscordCanary",
-                "DiscordPTB",
-                "com.discordapp.Discord",
-                "com.hnc.Discord",
-            ]
-            .map(String::from)
-            .into(),
+            excluded_apps: vec!["Discord".into(), "Slack".into()],
             trigger: ":".into(),
             skin_tone: 0,
             shortcuts: BTreeMap::new(),
@@ -40,20 +56,46 @@ pub fn path() -> io::Result<PathBuf> {
 }
 
 impl Settings {
+    fn save(&self) -> io::Result<()> {
+        let file = path()?;
+        let dir = file.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(tmp.as_file_mut(), self)?;
+        tmp.persist(file)?;
+        Ok(())
+    }
+
+    pub fn set_excluded(&mut self, name: &str, exclude: bool) -> io::Result<()> {
+        let mut current = Self::load()?;
+        let id = identity(name);
+        if id.is_empty() || id == "shrug" {
+            return Err(io::Error::other("Invalid app"));
+        }
+        current.excluded_apps.retain(|n| identity(n) != id);
+        if exclude {
+            current.excluded_apps.push(name.trim().to_owned());
+        }
+        current.save()?;
+        self.excluded_apps = current.excluded_apps;
+        Ok(())
+    }
+
     pub fn load() -> io::Result<Self> {
         let file = path()?;
         if !file.try_exists()? {
-            fs::create_dir_all(file.parent().unwrap())?;
-            fs::write(&file, serde_json::to_vec_pretty(&Self::default())?)?;
+            let s = Self::default();
+            s.save()?;
+            return Ok(s);
         }
-        let s: Self = serde_json::from_slice(&fs::read(file)?)?;
+        let mut s: Self = serde_json::from_slice(&fs::read(file)?)?;
         if s.skin_tone > 5
             || !(1..=2).contains(&s.trigger.len())
             || !s
                 .trigger
                 .bytes()
                 .all(|c| c.is_ascii_punctuation() && c == s.trigger.as_bytes()[0])
-            || s.excluded_apps.iter().any(|v| v.trim().is_empty())
+            || s.excluded_apps.iter().any(|v| identity(v).is_empty())
             || s.shortcuts
                 .iter()
                 .any(|(n, v)| n.is_empty() || v.is_empty())
@@ -62,6 +104,12 @@ impl Settings {
                 "Invalid trigger, skin tone, exclusion or shortcut",
             ));
         }
+        if s.excluded_apps == OLD_DEFAULTS {
+            s.excluded_apps = Self::default().excluded_apps;
+            s.save()?;
+        }
+        let mut seen = std::collections::HashSet::new();
+        s.excluded_apps.retain(|n| seen.insert(identity(n)));
         Ok(s)
     }
 
@@ -75,20 +123,12 @@ impl Settings {
             .file_name()
             .and_then(|p| p.to_str())
             .unwrap_or("");
-        fn normalize(name: &str) -> String {
-            let lower = name.trim().to_lowercase();
-            lower
-                .strip_suffix(".exe")
-                .or_else(|| lower.strip_suffix(".app"))
-                .unwrap_or(&lower)
-                .replace(' ', "")
-        }
-        let names = [normalize(app), normalize(exe)];
+        let names = [identity(app), identity(exe)];
         names.iter().any(|n| !n.is_empty())
             && !names.iter().any(|n| n == "shrug")
             && !self
                 .excluded_apps
                 .iter()
-                .any(|n| names.contains(&normalize(n)))
+                .any(|n| names.contains(&identity(n)))
     }
 }

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+packages=(build-essential pkg-config libdbus-1-dev libxcb1-dev libxkbcommon-dev
+  libxkbcommon-x11-0 libwayland-dev libfontconfig-dev fonts-noto-color-emoji
+  mesa-vulkan-drivers ibus ibus-gtk3 gir1.2-ibus-1.0 dbus-x11 xvfb xauth
+  openbox xdotool xclip x11-utils mousepad gnome-keyring libsecret-tools)
+missing=()
+for package in "${packages[@]}"; do
+  if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null) != 'install ok installed' ]]; then
+    missing+=("$package")
+  fi
+done
+if ((${#missing[@]})); then
+  sudo apt-get update -qq
+  sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+fi
+
+if ! command -v cargo >/dev/null; then
+  if [[ ! -x "$HOME/.cargo/bin/cargo" ]]; then
+    curl --compressed --proto '=https' -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --component rustfmt
+  fi
+  source "$HOME/.cargo/env"
+fi
+time cargo fetch --locked --target "$(rustc -vV | awk '/^host:/ {print $2}')"

@@ -14,11 +14,37 @@ fn media(value: &serde_json::Value) -> Option<Url> {
     .then_some(url)
 }
 
+fn entry() -> keyring::Result<keyring::Entry> {
+    keyring::Entry::new("gifmoji-picker", "klipy")
+}
+
+pub fn configure(remove: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let entry = entry()?;
+    if remove {
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => (),
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        let key = rpassword::prompt_password("KLIPY API key: ")?;
+        if key.trim().is_empty() {
+            return Err("Empty key. Saved key unchanged.".into());
+        }
+        entry.set_password(key.trim())?;
+    }
+    Ok(())
+}
+
 pub fn search(query: &str) -> Results {
-    let key = std::env::var("KLIPY_API_KEY")
-        .ok()
-        .filter(|k| !k.trim().is_empty())
-        .ok_or("Set KLIPY_API_KEY to search GIFs")?;
+    let key = match std::env::var("KLIPY_API_KEY") {
+        Ok(k) if !k.trim().is_empty() => k,
+        _ => entry()
+            .and_then(|e| e.get_password())
+            .map_err(|e| match e {
+                keyring::Error::NoEntry => "Run shrug --set-klipy-key to search GIFs",
+                _ => "Key store unavailable. Set KLIPY_API_KEY.",
+            })?,
+    };
     let mut url = Url::parse("https://api.klipy.com/api/v1").unwrap();
     url.path_segments_mut()
         .unwrap()
