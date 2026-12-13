@@ -1,0 +1,178 @@
+use crate::{
+    reactions::{self, Reaction},
+    settings::Settings,
+};
+use ibus_engine::ibus::{
+    xkeysym::{KeyCode, Keysym},
+    *,
+};
+use zbus::{ObjectServer, fdo, object_server::SignalEmitter};
+
+struct Factory;
+impl IBusFactory<Engine> for Factory {
+    fn create_engine(&mut self, name: String) -> Result<Engine, String> {
+        if name != "shrug" {
+            return Err(name);
+        }
+        Ok(Engine {
+            settings: Settings::load().map_err(|e| e.to_string())?,
+            ..Engine::default()
+        })
+    }
+}
+
+pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let _bus = IBus::new(
+            get_ibus_addr()?,
+            Factory,
+            "org.freedesktop.IBus.Shrug".into(),
+        )
+        .await?;
+        std::future::pending().await
+    })
+}
+
+#[derive(Default)]
+struct Engine {
+    settings: Settings,
+    pending: String,
+    matches: Vec<Reaction>,
+    selected: usize,
+}
+
+impl Engine {
+    fn clear(&mut self) {
+        self.pending.clear();
+        self.matches.clear();
+        self.selected = 0;
+    }
+    async fn display(&self, se: &SignalEmitter<'_>) -> fdo::Result<()> {
+        Self::update_preedit_text(
+            se,
+            self.pending.clone(),
+            self.pending.len() as u32,
+            !self.pending.is_empty(),
+            IBusPreeditFocusMode::Commit,
+        )
+        .await?;
+        let labels = self
+            .matches
+            .iter()
+            .map(|r| format!("{}   {}{}", r.value, self.settings.trigger, r.name))
+            .collect();
+        let mut table = LookupTable::new(labels, 5, true, true).unwrap();
+        table.set_cursor_pos(self.selected as i64);
+        Self::update_lookup_table(se, &table, !self.matches.is_empty()).await?;
+        Ok(())
+    }
+    async fn finish(&mut self, se: &SignalEmitter<'_>, index: Option<usize>) -> fdo::Result<()> {
+        let value = index
+            .and_then(|i| self.matches.get(i))
+            .map(|r| r.value.clone())
+            .unwrap_or_else(|| self.pending.clone());
+        self.clear();
+        self.display(se).await?;
+        if !value.is_empty() {
+            Self::commit_text(se, value).await?;
+        }
+        Ok(())
+    }
+}
+
+impl IBusEngine for Engine {
+    async fn process_key_event(
+        &mut self,
+        se: SignalEmitter<'_>,
+        _: &ObjectServer,
+        key: Keysym,
+        _: KeyCode,
+        state: IBusModifierState,
+    ) -> fdo::Result<bool> {
+        if state.release() || matches!(key, Keysym::Shift_L | Keysym::Shift_R) {
+            return Ok(false);
+        }
+        let modified = state.control() || state.mod1() || state.mod4() || state.super_();
+        let ch = key.key_char();
+        if self.pending.is_empty() {
+            if modified
+                || ch != self.settings.trigger.chars().next()
+                || !self.settings.permits_foreground()
+            {
+                return Ok(false);
+            }
+            self.pending.push(ch.unwrap());
+            self.display(&se).await?;
+            return Ok(true);
+        }
+        let n = self.matches.len();
+        if modified {
+            self.finish(&se, None).await?;
+            return Ok(false);
+        }
+        match key {
+            Keysym::Down if n > 0 => self.selected = (self.selected + 1) % n,
+            Keysym::Up if n > 0 => self.selected = (self.selected + n - 1) % n,
+            Keysym::Return | Keysym::KP_Enter if n > 0 => {
+                self.finish(&se, Some(self.selected)).await?;
+                return Ok(true);
+            }
+            Keysym::Escape => {
+                self.finish(&se, None).await?;
+                return Ok(true);
+            }
+            _ => {
+                if key == Keysym::BackSpace {
+                    self.pending.pop();
+                } else if let Some(c) = ch.filter(|&c| {
+                    if self.pending.len() < self.settings.trigger.len() {
+                        return self.settings.trigger.ends_with(c);
+                    }
+                    self.pending.len() < 64
+                        && (c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+'))
+                }) {
+                    self.pending.push(c)
+                } else {
+                    self.finish(&se, None).await?;
+                    return Ok(false);
+                }
+                self.selected = 0;
+                self.matches.clear();
+                if let Some(term) = self
+                    .pending
+                    .strip_prefix(&self.settings.trigger)
+                    .filter(|t| !t.is_empty())
+                {
+                    self.matches = reactions::search(term, &self.settings);
+                    self.matches.truncate(5);
+                    if self.matches.is_empty() {
+                        self.finish(&se, None).await?;
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        self.display(&se).await?;
+        Ok(true)
+    }
+    async fn candidate_clicked(
+        &mut self,
+        se: SignalEmitter<'_>,
+        _: &ObjectServer,
+        index: u32,
+        _: u32,
+        _: u32,
+    ) -> fdo::Result<()> {
+        self.finish(&se, Some(index as usize)).await
+    }
+    async fn reset(&mut self, se: SignalEmitter<'_>, _: &ObjectServer) -> fdo::Result<()> {
+        self.clear();
+        self.display(&se).await
+    }
+    async fn focus_out(&mut self, se: SignalEmitter<'_>, server: &ObjectServer) -> fdo::Result<()> {
+        self.reset(se, server).await
+    }
+    async fn disable(&mut self, se: SignalEmitter<'_>, server: &ObjectServer) -> fdo::Result<()> {
+        self.reset(se, server).await
+    }
+}
