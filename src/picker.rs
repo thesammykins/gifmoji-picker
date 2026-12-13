@@ -11,10 +11,14 @@ use rune::{
 use std::sync::mpsc::{self, Receiver};
 
 mod preferences;
+#[cfg(target_os = "macos")]
+mod setup;
 mod tray;
 
 const PAGE: usize = 5;
 enum Screen {
+    #[cfg(target_os = "macos")]
+    Setup(setup::Step),
     Search,
     Settings,
     Keyboard,
@@ -22,10 +26,15 @@ enum Screen {
     Shortcuts,
     Klipy,
     Exclusions,
-    Add { filter: TextEdit, apps: Vec<String> },
+    Add {
+        filter: TextEdit,
+        apps: Vec<String>,
+    },
 }
 
 struct Picker {
+    #[cfg(target_os = "macos")]
+    guide: setup::Guide,
     screen: Screen,
     tray: Option<rune::Tray>,
     shortcut: Option<rune::ShortcutId>,
@@ -112,8 +121,16 @@ impl Picker {
             return;
         }
         if let Some(item) = self.results().get(self.selected) {
-            tx.copy_then(item.value.clone(), |s: &mut Self, result, _| {
+            #[cfg(target_os = "macos")]
+            let copied = item.value.clone();
+            tx.copy_then(item.value.clone(), move |s: &mut Self, result, _tx| {
                 if result.is_ok() {
+                    #[cfg(target_os = "macos")]
+                    if matches!(s.screen, Screen::Search) && s.guide.practice {
+                        s.guide.copied = copied;
+                        s.step(setup::Step::Paste, _tx);
+                        return;
+                    }
                     s.handle.hide()
                 } else {
                     s.message = "Couldn’t copy selection"
@@ -185,6 +202,10 @@ impl Picker {
 
     fn back(&mut self, tx: &mut Tx) {
         tx.instant();
+        #[cfg(target_os = "macos")]
+        if self.setup_back(tx) {
+            return;
+        }
         self.message = "";
         self.field = TextEdit::new("");
         self.recording = false;
@@ -371,6 +392,10 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
         Theme::Dark => true,
     };
     let t = tok::theme(dark);
+    #[cfg(target_os = "macos")]
+    if let Screen::Setup(step) = s.screen {
+        return setup::view(s, step, &t, tok::accent(0, dark));
+    }
     if matches!(s.screen, Screen::Exclusions | Screen::Add { .. }) {
         return exclusions(s, &t, tok::accent(0, dark));
     }
@@ -485,6 +510,10 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
         panel = panel.child(line);
     }
     panel = panel.child(spacer());
+    #[cfg(target_os = "macos")]
+    if s.guide.practice {
+        return panel.child(setup::practice_bar(tok::accent(0, dark)));
+    }
     if s.gifs().is_none() {
         panel = panel.child(
             row()
@@ -553,6 +582,11 @@ pub fn run(settings: Settings) {
         query.focused = true;
         let catalog = Catalog::new(&settings);
         let mut s = Picker {
+            #[cfg(target_os = "macos")]
+            guide: setup::Guide::default(),
+            #[cfg(target_os = "macos")]
+            screen: setup::initial(settings.setup),
+            #[cfg(not(target_os = "macos"))]
             screen: Screen::Search,
             tray: None,
             shortcut: None,

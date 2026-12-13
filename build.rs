@@ -7,6 +7,7 @@ fn main() {
             .flag("-fobjc-arc")
             .compile("shrug_input");
         println!("cargo:rustc-link-lib=framework=InputMethodKit");
+        println!("cargo:rustc-link-lib=framework=Carbon");
         println!("cargo:rustc-link-lib=framework=AppKit");
     }
 }

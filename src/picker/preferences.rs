@@ -5,8 +5,24 @@ use rune::LoginItemStatus;
 const HANDS: [&str; 6] = ["👋", "👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿"];
 
 impl Picker {
+    pub(super) fn toggle_login(&mut self) {
+        let enabled = matches!(self.login, LoginItemStatus::Enabled);
+        let h = self.handle.clone();
+        std::thread::spawn(move || {
+            let result = rune::set_login_item(!enabled);
+            h.update(move |s, _| match result {
+                Ok(state) => s.login = state,
+                Err(_) => s.message = "Couldn’t change login item",
+            });
+        });
+    }
     pub(super) fn preferences(&mut self, tx: &mut Tx) {
         tx.instant();
+        #[cfg(target_os = "macos")]
+        {
+            self.guide.practice = false;
+            self.guide.from_setup = false;
+        }
         self.pending = None;
         self.field = TextEdit::new("");
         self.recording = false;
@@ -178,24 +194,36 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
         Screen::Klipy => "KLIPY",
         _ => unreachable!(),
     };
-    let mut panel = col().w_full().h_full().padding(10.).fill(t.card).child(
-        row()
-            .h(42.)
-            .center_y()
-            .gap(10.)
-            .child(button("‹ Back").on_press(Picker::back))
-            .child(
-                text(title)
-                    .font(rune::TextStyle::new(16., 600.))
-                    .color(t.text),
-            ),
-    );
+    let header = row()
+        .h(42.)
+        .center_y()
+        .gap(10.)
+        .child(button("‹ Back").on_press(Picker::back))
+        .child(
+            text(title)
+                .font(rune::TextStyle::new(16., 600.))
+                .color(t.text),
+        );
+    #[cfg(target_os = "macos")]
+    let header = if matches!(s.screen, Screen::Settings) {
+        header.child(spacer()).child(
+            button("Run setup")
+                .on_press(|s: &mut Picker, tx: &mut Tx| s.step(setup::Step::Welcome, tx)),
+        )
+    } else {
+        header
+    };
+    let mut panel = col()
+        .w_full()
+        .h_full()
+        .padding(10.)
+        .fill(t.card)
+        .child(header);
     let mut body = col().key(title).grow(1.).scroll(rune::ScrollSpec {
         stick_bottom: false,
     });
     match s.screen {
         Screen::Settings => {
-            let login = matches!(s.login, LoginItemStatus::Enabled);
             body = body
                 .child(
                     line(
@@ -206,16 +234,7 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                             _ => "Off",
                         },
                     )
-                    .on_press(move |s: &mut Picker| {
-                        let h = s.handle.clone();
-                        std::thread::spawn(move || {
-                            let result = rune::set_login_item(!login);
-                            h.update(move |s, _| match result {
-                                Ok(state) => s.login = state,
-                                Err(_) => s.message = "Couldn’t change login item",
-                            });
-                        });
-                    }),
+                    .on_press(Picker::toggle_login),
                 )
                 .child(
                     line(

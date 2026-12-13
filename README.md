@@ -13,7 +13,9 @@ The picker runs on Apple silicon and Linux X11. Windows is unverified and doesn'
 
 With stable Rust and Xcode Command Line Tools installed, run `./macos/package.sh`. Unzip `target/Shrug-*.zip`, move Shrug to Applications and open it. The preview uses an ad hoc signature and isn't notarised. Click the menu bar face to open search, or right-click for Settings and Quit. Search `:settings` and press Return to change the trigger, hotkey, appearance, login item, shortcuts, exclusions or KLIPY key.
 
-The optional `ShrugInput-*.zip` contains an experimental input source. The picker works without it. To try it, put `Shrug Input.app` in `~/Library/Input Methods/`, sign out and back in, then add Shrug Input under System Settings → Keyboard → Text Input → Edit. Select it in the input menu. An active input source receives keystrokes. Shrug matches shortcodes locally. The input source has been built and launched, but insertion still needs verification with macOS approval.
+On first launch, try copying and pasting a reaction. Choose **Picker only** to stop there. You can repeat the walkthrough from Settings → Run setup.
+
+For experimental inline completion, choose **Set up inline → Install Shrug Input**. Shrug copies the bundled input source to `~/Library/Input Methods/`. Add it under System Settings → Keyboard → Text Input → Edit, then select it in the input menu. If it’s missing, sign out, sign back in and reopen Shrug. An active input source receives keystrokes. Shrug matches shortcodes locally. Installation and detection of an inactive source have been verified. Insertion still needs verification with macOS approval.
 
 ## Run from source
 

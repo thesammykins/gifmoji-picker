@@ -37,6 +37,8 @@ pub enum Theme {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    #[cfg(target_os = "macos")]
+    pub setup: Setup,
     pub theme: Theme,
     pub inline: bool,
     pub excluded_apps: Vec<String>,
@@ -46,9 +48,19 @@ pub struct Settings {
     pub shortcuts: BTreeMap<String, String>,
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum Setup {
+    Welcome,
+    Input,
+    Finished,
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            #[cfg(target_os = "macos")]
+            setup: Setup::Welcome,
             theme: Theme::System,
             inline: true,
             hotkey: "ctrl+shift+space".into(),

@@ -62,12 +62,29 @@ impl Picker {
             self.show(tx, token)
         }
     }
-    fn show(&mut self, tx: &mut Tx, token: Option<String>) {
+    pub(super) fn show(&mut self, tx: &mut Tx, token: Option<String>) {
         tx.instant();
+        #[cfg(target_os = "macos")]
+        {
+            if matches!(
+                self.screen,
+                Screen::Setup(setup::Step::Blocked | setup::Step::Choose)
+            ) {
+                self.check(tx);
+                self.handle.open();
+                return;
+            }
+            self.guide.practice = matches!(self.screen, Screen::Setup(setup::Step::Welcome));
+            self.guide.from_setup = false;
+        }
         self.screen = Screen::Search;
         self.recording = false;
         self.field = TextEdit::new("");
         self.query = TextEdit::new("");
+        #[cfg(target_os = "macos")]
+        if self.guide.practice {
+            self.query = TextEdit::new(&format!("{}shrug", self.settings.trigger));
+        }
         self.query.focused = true;
         self.refresh();
         if let Some(token) = token {

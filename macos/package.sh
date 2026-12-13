@@ -30,11 +30,7 @@ cat > "$app/Contents/Info.plist" <<EOF
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
-codesign --force --sign - "$app"
-codesign --verify --strict "$app"
-ditto -c -k --keepParent "$app" "target/Shrug-$version-$(uname -m).zip"
-
-input="$stage/Shrug Input.app"
+input="$app/Contents/Helpers/Shrug Input.app"
 mkdir -p "$input/Contents/MacOS" "$input/Contents/Resources"
 install -m755 target/release/shrug "$input/Contents/MacOS/ShrugInput"
 sips -s format tiff -z 18 18 assets/tray.png --out "$input/Contents/Resources/Shrug.tiff" >/dev/null
@@ -58,4 +54,6 @@ cat > "$input/Contents/Info.plist" <<EOF
 EOF
 codesign --force --sign - "$input"
 codesign --verify --strict "$input"
-ditto -c -k --keepParent "$input" "target/ShrugInput-$version-$(uname -m).zip"
+codesign --force --sign - "$app"
+codesign --verify --deep --strict "$app"
+ditto -c -k --keepParent "$app" "target/Shrug-$version-$(uname -m).zip"

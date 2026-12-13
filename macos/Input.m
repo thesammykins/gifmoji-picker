@@ -1,4 +1,25 @@
 #import <InputMethodKit/InputMethodKit.h>
+#import <Carbon/Carbon.h>
+
+bool install_input(void) {
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSURL *source = [NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers/Shrug Input.app"];
+    NSURL *folder = [files.homeDirectoryForCurrentUser URLByAppendingPathComponent:@"Library/Input Methods"];
+    NSURL *target = [folder URLByAppendingPathComponent:@"Shrug Input.app"];
+    if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil]) return false;
+    if (![files fileExistsAtPath:target.path] && ![files copyItemAtURL:source toURL:target error:nil]) return false;
+    if (![[NSBundle bundleWithURL:target].bundleIdentifier isEqualToString:@"com.thesammykins.inputmethod.Shrug"]) return false;
+    return TISRegisterInputSource((__bridge CFURLRef)target) == noErr;
+}
+
+bool input_active(void) {
+    TISInputSourceRef current = TISCopyCurrentKeyboardInputSource();
+    if (!current) return false;
+    NSString *identifier = (__bridge NSString *)TISGetInputSourceProperty(current, kTISPropertyInputSourceID);
+    bool active = [identifier isEqualToString:@"com.thesammykins.inputmethod.Shrug"];
+    CFRelease(current);
+    return active;
+}
 
 extern const char *shrug_trigger(void *, const char *, const char *);
 extern const char *shrug_matches(void *, const char *);
