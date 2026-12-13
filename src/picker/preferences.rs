@@ -1,10 +1,17 @@
 use super::*;
-use crate::settings::Theme;
+use crate::settings::{Gender, Theme};
 use rune::LoginItemStatus;
 
 const HANDS: [&str; 6] = ["👋", "👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿"];
 
 impl Picker {
+    pub(super) fn emoji_defaults(&mut self, tx: &mut Tx) {
+        tx.instant();
+        self.message = "";
+        self.screen = Screen::EmojiDefaults;
+        self.field = TextEdit::new(&format!("{}shrug", self.settings.trigger));
+    }
+
     pub(super) fn toggle_login(&mut self) {
         let enabled = matches!(self.login, LoginItemStatus::Enabled);
         let h = self.handle.clone();
@@ -36,7 +43,7 @@ impl Picker {
             self.message = "Couldn’t save settings";
             return false;
         }
-        if next.skin_tone != self.settings.skin_tone || next.shortcuts != self.settings.shortcuts {
+        if next.catalog_changed(&self.settings) {
             self.catalog = Catalog::new(&next);
             self.all = self.catalog.search("", usize::MAX);
         }
@@ -190,6 +197,7 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
         Screen::Settings => "Settings",
         Screen::Keyboard => "Keyboard",
         Screen::Appearance => "Appearance",
+        Screen::EmojiDefaults => "Emoji defaults",
         Screen::Shortcuts => "Shortcuts",
         Screen::Klipy => "KLIPY",
         _ => unreachable!(),
@@ -300,27 +308,98 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                         .child(button("Done").on_press(Picker::trigger)),
                 );
         }
-        Screen::Appearance => {
-            let mut tones = row()
-                .px(8.)
-                .h(48.)
-                .center_y()
-                .child(text("Skin tone").color(t.text))
-                .child(spacer());
-            for (i, v) in HANDS.iter().enumerate() {
-                tones = tones.child(
-                    button(v)
-                        .radius(6.)
-                        .fill(if s.settings.skin_tone == i {
-                            accent
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .on_press(move |s: &mut Picker| {
-                            s.change(|v| v.skin_tone = i);
+        Screen::EmojiDefaults => {
+            let choice = |label: &str, selected: bool, size| {
+                row()
+                    .key(label.to_owned())
+                    .role("button")
+                    .label(label)
+                    .focusable(true)
+                    .grow(1.)
+                    .h(36.)
+                    .radius(7.)
+                    .center_y()
+                    .fill(if selected { accent } else { Color::TRANSPARENT })
+                    .child(spacer())
+                    .child(
+                        text(label)
+                            .font(rune::TextStyle::new(size, 500.))
+                            .color(if selected { Color::WHITE } else { accent }),
+                    )
+                    .child(spacer())
+            };
+            let mut genders = row().gap(4.).h(40.);
+            for (label, gender) in [
+                ("Neutral", Gender::Neutral),
+                ("Female", Gender::Female),
+                ("Male", Gender::Male),
+            ] {
+                genders = genders.child(choice(label, s.settings.gender == gender, 14.).on_press(
+                    move |s: &mut Picker| {
+                        s.change(|v| v.gender = gender);
+                    },
+                ));
+            }
+            let mut tones = row().gap(4.).h(40.);
+            for (i, hand) in HANDS.iter().enumerate() {
+                tones = tones.child(choice(hand, s.settings.skin_tone == i, 21.).on_press(
+                    move |s: &mut Picker| {
+                        s.change(|v| v.skin_tone = i);
+                    },
+                ));
+            }
+            body = body.child(genders).child(tones);
+            let preview = |term: &str| {
+                let value = s
+                    .catalog
+                    .search(term, 1)
+                    .into_iter()
+                    .next()
+                    .map(|r| r.value)
+                    .unwrap_or_default();
+                text(value)
+                    .font(rune::TextStyle::new(23., 400.))
+                    .color(t.text)
+                    .truncate_fade()
+            };
+            for term in ["shrug", "technologist", "wave", "heart"] {
+                let label = format!("{}{term}", s.settings.trigger);
+                body = body.child(
+                    row()
+                        .h(34.)
+                        .center_y()
+                        .px(8.)
+                        .key(label.clone())
+                        .role("button")
+                        .label(&label)
+                        .focusable(true)
+                        .child(text(&label).color(t.text))
+                        .child(spacer())
+                        .child(preview(term))
+                        .on_press(move |s: &mut Picker, tx: &mut Tx| {
+                            s.field = TextEdit::new(&label);
+                            tx.focus("field", false);
                         }),
                 );
             }
+            let term = s
+                .field
+                .text
+                .strip_prefix(&s.settings.trigger)
+                .unwrap_or(&s.field.text);
+            let mut example = row()
+                .h(40.)
+                .center_y()
+                .px(8.)
+                .radius(7.)
+                .fill(t.bg)
+                .child(field("Try a shortcut"));
+            if !term.is_empty() {
+                example = example.child(preview(term));
+            }
+            body = body.child(example);
+        }
+        Screen::Appearance => {
             body = body
                 .child(
                     line(
@@ -341,7 +420,13 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                         });
                     }),
                 )
-                .child(tones);
+                .child(
+                    line(
+                        "Emoji defaults",
+                        &format!("{}   ›", HANDS[s.settings.skin_tone]),
+                    )
+                    .on_press(Picker::emoji_defaults),
+                );
         }
         Screen::Shortcuts => {
             body = body.child(

@@ -1,4 +1,4 @@
-use crate::settings::Settings;
+use crate::settings::{Gender, Settings};
 
 const FACES: &[(&str, &str)] = &[
     ("shrug", r"¯\_(ツ)_/¯"),
@@ -68,6 +68,29 @@ struct Entry {
 
 pub struct Catalog(Vec<Entry>);
 
+fn variant(emoji: &'static emojis::Emoji, gender: Gender) -> &'static emojis::Emoji {
+    if gender == Gender::Neutral || emoji.group() != emojis::Group::PeopleAndBody {
+        return emoji;
+    }
+    let female = gender == Gender::Female;
+    let value = emoji.as_str();
+    let candidate = match value {
+        "🧒" => if female { "👧" } else { "👦" }.into(),
+        "🧓" => if female { "👵" } else { "👴" }.into(),
+        "🫅" => if female { "👸" } else { "🤴" }.into(),
+        "🫄" => if female { "🤰" } else { "🫃" }.into(),
+        _ if value.starts_with('🧑') && !value.contains('🤝') => {
+            value.replacen('🧑', if female { "👩" } else { "👨" }, 1)
+        }
+        _ => {
+            let base = value.trim_end_matches("\u{200d}➡️");
+            let symbol = if female { "♀️" } else { "♂️" };
+            format!("{base}\u{200d}{symbol}{}", &value[base.len()..])
+        }
+    };
+    emojis::get(&candidate).unwrap_or(emoji)
+}
+
 impl Catalog {
     pub fn new(settings: &Settings) -> Self {
         let mut entries = Vec::new();
@@ -86,10 +109,11 @@ impl Catalog {
             add(name, value, vec![], "");
         }
         for emoji in emojis::iter() {
-            let chosen = emoji
+            let chosen = variant(emoji, settings.gender);
+            let chosen = chosen
                 .skin_tones()
                 .and_then(|mut tones| tones.nth(settings.skin_tone))
-                .unwrap_or(emoji);
+                .unwrap_or(chosen);
             let aliases = emoji.shortcodes().skip(1).map(|a| (a, fold(a))).collect();
             add(
                 emoji.shortcode().unwrap_or(emoji.name()),

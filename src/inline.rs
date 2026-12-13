@@ -175,9 +175,7 @@ impl IBusEngine for Engine {
     }
     async fn focus_in(&mut self, _: SignalEmitter<'_>, _: &ObjectServer) -> fdo::Result<()> {
         if let Ok(updated) = Settings::load() {
-            if updated.skin_tone != self.settings.skin_tone
-                || updated.shortcuts != self.settings.shortcuts
-            {
+            if updated.catalog_changed(&self.settings) {
                 self.catalog = Catalog::new(&updated);
             }
             self.settings = updated;

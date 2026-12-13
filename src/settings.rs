@@ -34,6 +34,13 @@ pub enum Theme {
     Dark,
 }
 
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Gender {
+    Neutral,
+    Female,
+    Male,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -44,6 +51,7 @@ pub struct Settings {
     pub excluded_apps: Vec<String>,
     pub hotkey: String,
     pub trigger: String,
+    pub gender: Gender,
     pub skin_tone: usize,
     pub shortcuts: BTreeMap<String, String>,
 }
@@ -66,6 +74,7 @@ impl Default for Settings {
             hotkey: "ctrl+shift+space".into(),
             excluded_apps: vec!["Discord".into(), "Slack".into()],
             trigger: ":".into(),
+            gender: Gender::Neutral,
             skin_tone: 0,
             shortcuts: BTreeMap::new(),
         }
@@ -80,6 +89,12 @@ pub fn path() -> io::Result<PathBuf> {
 }
 
 impl Settings {
+    pub fn catalog_changed(&self, previous: &Self) -> bool {
+        self.gender != previous.gender
+            || self.skin_tone != previous.skin_tone
+            || self.shortcuts != previous.shortcuts
+    }
+
     pub fn save(&self) -> io::Result<()> {
         self.validate()?;
         let file = path()?;

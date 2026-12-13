@@ -23,6 +23,7 @@ enum Screen {
     Settings,
     Keyboard,
     Appearance,
+    EmojiDefaults,
     Shortcuts,
     Klipy,
     Exclusions,
@@ -211,6 +212,8 @@ impl Picker {
         self.recording = false;
         if matches!(self.screen, Screen::Add { .. }) {
             self.screen = Screen::Exclusions;
+        } else if matches!(self.screen, Screen::EmojiDefaults) {
+            self.screen = Screen::Appearance;
         } else if matches!(self.screen, Screen::Settings) {
             self.screen = Screen::Search;
             self.refresh();

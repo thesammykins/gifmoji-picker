@@ -7,8 +7,20 @@ bool install_input(void) {
     NSURL *folder = [files.homeDirectoryForCurrentUser URLByAppendingPathComponent:@"Library/Input Methods"];
     NSURL *target = [folder URLByAppendingPathComponent:@"Shrug Input.app"];
     if (![files createDirectoryAtURL:folder withIntermediateDirectories:YES attributes:nil error:nil]) return false;
-    if (![files fileExistsAtPath:target.path] && ![files copyItemAtURL:source toURL:target error:nil]) return false;
-    if (![[NSBundle bundleWithURL:target].bundleIdentifier isEqualToString:@"com.thesammykins.inputmethod.Shrug"]) return false;
+    if ([files fileExistsAtPath:target.path]) {
+        if (![[NSBundle bundleWithURL:target].bundleIdentifier isEqualToString:@"com.thesammykins.inputmethod.Shrug"]) return false;
+        // Older helpers reject settings containing new preferences. Stage the update before swapping.
+        NSURL *stage = [files URLForDirectory:NSItemReplacementDirectory inDomain:NSUserDomainMask
+                             appropriateForURL:target create:YES error:nil];
+        if (!stage) return false;
+        NSURL *copy = [stage URLByAppendingPathComponent:source.lastPathComponent];
+        BOOL updated = [files copyItemAtURL:source toURL:copy error:nil] &&
+            [files replaceItemAtURL:target withItemAtURL:copy backupItemName:nil options:0 resultingItemURL:nil error:nil];
+        [files removeItemAtURL:stage error:nil];
+        if (!updated) return false;
+    } else if (![files copyItemAtURL:source toURL:target error:nil]) {
+        return false;
+    }
     return TISRegisterInputSource((__bridge CFURLRef)target) == noErr;
 }
 

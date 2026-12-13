@@ -50,7 +50,7 @@ impl Picker {
     }
     pub(super) fn setup_back(&mut self, tx: &mut Tx) -> bool {
         let to = match self.screen {
-            Screen::Klipy if self.guide.from_setup => Defaults,
+            Screen::Klipy | Screen::EmojiDefaults if self.guide.from_setup => Defaults,
             Screen::Setup(Welcome | Done) => {
                 self.finish(tx);
                 return true;
@@ -296,6 +296,12 @@ pub(super) fn view(s: &Picker, step: Step, t: &tok::Theme, accent: Color) -> El 
                 .iter()
                 .all(|id| s.settings.excluded_apps.iter().any(|n| identity(n) == *id));
             panel = panel
+                .child(
+                    link("Emoji defaults  ›").on_press(|s: &mut Picker, tx: &mut Tx| {
+                        s.guide.from_setup = true;
+                        s.emoji_defaults(tx)
+                    }),
+                )
                 .child(
                     link(if login {
                         "✓  Open at login"

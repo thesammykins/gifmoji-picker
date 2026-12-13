@@ -38,9 +38,7 @@ unsafe extern "C" fn shrug_trigger(
     if !settings.inline || !settings.permits(&app, &bundle) {
         return std::ptr::null();
     }
-    if settings.skin_tone != input.settings.skin_tone
-        || settings.shortcuts != input.settings.shortcuts
-    {
+    if settings.catalog_changed(&input.settings) {
         input.catalog = Catalog::new(&settings)
     }
     input.settings = settings;
