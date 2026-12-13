@@ -49,8 +49,12 @@ pub fn search(query: &str) -> Results {
     url.path_segments_mut()
         .unwrap()
         .extend([key.trim(), "gifs", "search"]);
-    url.query_pairs_mut()
-        .extend_pairs([("page", "1"), ("per_page", "5"), ("q", query)]);
+    url.query_pairs_mut().extend_pairs([
+        ("page", "1"),
+        ("per_page", "8"),
+        ("format_filter", "gif"),
+        ("q", query),
+    ]);
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(6)))
@@ -61,7 +65,7 @@ pub fn search(query: &str) -> Results {
         .call()
         .and_then(|mut r| r.body_mut().with_config().limit(1_000_000).read_to_vec())
         .map_err(|e| match e {
-            ureq::Error::StatusCode(401 | 403) => "KLIPY rejected this key",
+            ureq::Error::StatusCode(401 | 403 | 404) => "KLIPY rejected this key",
             ureq::Error::StatusCode(429) => "KLIPY request limit reached",
             _ => "Couldn’t reach KLIPY. Press Enter to retry.",
         })?;
