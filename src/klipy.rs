@@ -19,18 +19,25 @@ fn entry() -> keyring::Result<keyring::Entry> {
 }
 
 pub fn configure(remove: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let entry = entry()?;
     if remove {
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => (),
-            Err(e) => return Err(e.into()),
-        }
-    } else {
-        let key = rpassword::prompt_password("KLIPY API key: ")?;
+        return store(None);
+    }
+    let key = rpassword::prompt_password("KLIPY API key: ")?;
+    store(Some(&key))
+}
+
+pub fn store(key: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let entry = entry()?;
+    if let Some(key) = key {
         if key.trim().is_empty() {
             return Err("Empty key. Saved key unchanged.".into());
         }
         entry.set_password(key.trim())?;
+    } else {
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => (),
+            Err(e) => return Err(e.into()),
+        }
     }
     Ok(())
 }

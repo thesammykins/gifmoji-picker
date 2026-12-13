@@ -26,9 +26,19 @@ pub fn identity(name: &str) -> String {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub theme: Theme,
+    pub inline: bool,
     pub excluded_apps: Vec<String>,
     pub hotkey: String,
     pub trigger: String,
@@ -39,6 +49,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            theme: Theme::System,
+            inline: true,
             hotkey: "ctrl+shift+space".into(),
             excluded_apps: vec!["Discord".into(), "Slack".into()],
             trigger: ":".into(),
@@ -56,7 +68,8 @@ pub fn path() -> io::Result<PathBuf> {
 }
 
 impl Settings {
-    fn save(&self) -> io::Result<()> {
+    pub fn save(&self) -> io::Result<()> {
+        self.validate()?;
         let file = path()?;
         let dir = file.parent().unwrap();
         fs::create_dir_all(dir)?;
@@ -89,6 +102,18 @@ impl Settings {
             return Ok(s);
         }
         let mut s: Self = serde_json::from_slice(&fs::read(file)?)?;
+        s.validate()?;
+        if s.excluded_apps == OLD_DEFAULTS {
+            s.excluded_apps = Self::default().excluded_apps;
+            s.save()?;
+        }
+        let mut seen = std::collections::HashSet::new();
+        s.excluded_apps.retain(|n| seen.insert(identity(n)));
+        Ok(s)
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        let s = self;
         if s.skin_tone > 5
             || !(1..=2).contains(&s.trigger.len())
             || !s
@@ -104,13 +129,7 @@ impl Settings {
                 "Invalid trigger, skin tone, exclusion or shortcut",
             ));
         }
-        if s.excluded_apps == OLD_DEFAULTS {
-            s.excluded_apps = Self::default().excluded_apps;
-            s.save()?;
-        }
-        let mut seen = std::collections::HashSet::new();
-        s.excluded_apps.retain(|n| seen.insert(identity(n)));
-        Ok(s)
+        Ok(())
     }
 
     pub fn permits_foreground(&self) -> bool {
@@ -123,6 +142,10 @@ impl Settings {
             .file_name()
             .and_then(|p| p.to_str())
             .unwrap_or("");
+        self.permits(app, exe)
+    }
+
+    pub fn permits(&self, app: &str, exe: &str) -> bool {
         let names = [identity(app), identity(exe)];
         names.iter().any(|n| !n.is_empty())
             && !names.iter().any(|n| n == "shrug")

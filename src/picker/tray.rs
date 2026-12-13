@@ -1,0 +1,80 @@
+use super::*;
+use rune::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
+
+fn menu(inline: bool) -> Vec<TrayItem> {
+    vec![
+        TrayItem::action("open", "Open picker"),
+        TrayItem::action("settings", "Settings…"),
+        TrayItem::action(
+            "pause",
+            if inline {
+                "Pause suggestions"
+            } else {
+                "Resume suggestions"
+            },
+        ),
+        TrayItem::Separator,
+        TrayItem::action("quit", "Quit Shrug"),
+    ]
+}
+
+pub(super) fn create(handle: AppHandle<Picker>, inline: bool) -> Option<Tray> {
+    let icon = TrayIcon::from_png(if cfg!(target_os = "macos") {
+        include_bytes!("../../assets/tray.png")
+    } else {
+        include_bytes!("../../assets/small.png")
+    })
+    .unwrap()
+    .template(cfg!(target_os = "macos"));
+    let spec = TraySpec::new("com.thesammykins.shrug", "Shrug", icon)
+        .tooltip("Shrug")
+        .menu(menu(inline));
+    Tray::new(spec, move |event| match event {
+        TrayEvent::Activate { token } => handle.update(move |s, tx| s.show(tx, token)),
+        TrayEvent::Menu(id) => match id.as_str() {
+            "open" => handle.update(|s, tx| s.show(tx, None)),
+            "settings" => handle.update(|s, tx| {
+                s.preferences(tx);
+                s.handle.open()
+            }),
+            "pause" => handle.update(Picker::toggle_inline),
+            "quit" => handle.quit(),
+            _ => (),
+        },
+        _ => (),
+    })
+    .inspect_err(|e| eprintln!("Tray unavailable: {e:?}"))
+    .ok()
+}
+
+impl Picker {
+    pub(super) fn toggle_inline(&mut self, tx: &mut Tx) {
+        tx.instant();
+        if self.change(|v| v.inline = !v.inline)
+            && let Some(tray) = &self.tray
+        {
+            tray.set_menu(menu(self.settings.inline));
+        }
+    }
+    pub(super) fn hotkey(&mut self, tx: &mut Tx) {
+        if self.settings.permits_foreground() {
+            let token = tx.activation_token().map(str::to_owned);
+            self.show(tx, token)
+        }
+    }
+    fn show(&mut self, tx: &mut Tx, token: Option<String>) {
+        tx.instant();
+        self.screen = Screen::Search;
+        self.recording = false;
+        self.field = TextEdit::new("");
+        self.query = TextEdit::new("");
+        self.query.focused = true;
+        self.refresh();
+        if let Some(token) = token {
+            self.handle.activate(token)
+        } else {
+            self.handle.open()
+        }
+        tx.focus("query", false);
+    }
+}

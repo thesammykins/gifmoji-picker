@@ -7,7 +7,13 @@ The picker and inline completion work differently:
 - **Picker:** open Shrug, search, then click a result or press Enter to copy it. Paste it into your app. Esc hides the window. Press Ctrl+Shift+Space to bring it back while Shrug is running.
 - **Inline:** on Linux with IBus, type `:thu` in a text field. Use ↑ or ↓ to change the selection. Enter inserts it and Esc keeps what you typed.
 
-Development is at the Linux preview stage. The picker has been exercised on X11. macOS and Windows need verification and don't have inline input methods yet. On desktops that don't identify the foreground app, Shrug suppresses hotkey and inline activation so it doesn't override your exclusions. You can open the picker directly.
+The picker runs on Apple silicon and Linux X11. Windows is unverified and doesn't have inline completion yet. On desktops that don't identify the foreground app, Shrug suppresses hotkey and inline activation so it doesn't override your exclusions. You can open the picker directly.
+
+## macOS preview
+
+With stable Rust and Xcode Command Line Tools installed, run `./macos/package.sh`. Unzip `target/Shrug-*.zip`, move Shrug to Applications and open it. The preview uses an ad hoc signature and isn't notarised. Click the menu bar face to open search, or right-click for Settings and Quit. Search `:settings` and press Return to change the trigger, hotkey, appearance, login item, shortcuts, exclusions or KLIPY key.
+
+The optional `ShrugInput-*.zip` contains an experimental input source. The picker works without it. To try it, put `Shrug Input.app` in `~/Library/Input Methods/`, sign out and back in, then add Shrug Input under System Settings → Keyboard → Text Input → Edit. Select it in the input menu. An active input source receives keystrokes. Shrug matches shortcodes locally. The input source has been built and launched, but insertion still needs verification with macOS approval.
 
 ## Run from source
 
@@ -18,7 +24,7 @@ sudo apt install build-essential pkg-config libdbus-1-dev libxcb1-dev libxkbcomm
 cargo run --locked
 ```
 
-Open **Excluded apps** to change where Shrug appears. Discord and Slack start on the list. Choose **+ Add app** to search open windows, or enter an app name or executable if it isn't listed. Remove an entry to enable Shrug there again. These rules apply to desktop apps, so excluding a browser affects all its tabs.
+Open **Settings → Excluded apps** to change where Shrug appears. Discord and Slack start on the list. Choose **+ Add app** to search open windows, or enter an app name or executable if it isn't listed. Remove an entry to enable Shrug there again. These rules apply to desktop apps, so excluding a browser affects all its tabs.
 
 `cargo run --locked -- --config` prints the settings file path. You can change `hotkey`, set `trigger` to a punctuation mark or a doubled mark like `::`, choose `skin_tone` (0 for the default, 1–5 for light to dark), or set `shortcuts` to a map like `{"brb": "Back in five"}`. Restart Shrug after editing the file by hand.
 

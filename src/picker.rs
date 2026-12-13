@@ -10,15 +10,29 @@ use rune::{
 };
 use std::sync::mpsc::{self, Receiver};
 
+mod preferences;
+mod tray;
+
 const PAGE: usize = 5;
 enum Screen {
     Search,
+    Settings,
+    Keyboard,
+    Appearance,
+    Shortcuts,
+    Klipy,
     Exclusions,
     Add { filter: TextEdit, apps: Vec<String> },
 }
 
 struct Picker {
     screen: Screen,
+    tray: Option<rune::Tray>,
+    shortcut: Option<rune::ShortcutId>,
+    login: rune::LoginItemStatus,
+    recording: bool,
+    field: TextEdit,
+    expansion: TextEdit,
     catalog: Catalog,
     all: Vec<Reaction>,
     settings: Settings,
@@ -34,6 +48,13 @@ struct Picker {
 }
 
 impl Picker {
+    fn settings_result(&self) -> bool {
+        matches!(
+            self.term().to_ascii_lowercase().as_str(),
+            "settings" | "⚙" | "⚙️"
+        )
+    }
+
     fn results(&self) -> &[Reaction] {
         if self.term().is_empty() {
             &self.all
@@ -61,6 +82,23 @@ impl Picker {
         }
         if !self.term().is_empty() {
             self.rows = self.catalog.search(self.term(), usize::MAX);
+            if self.settings_result() {
+                self.rows.retain(|r| r.name != "gear");
+                self.rows.insert(
+                    0,
+                    Reaction {
+                        name: "gear".into(),
+                        value: "⚙️".into(),
+                    },
+                );
+                self.rows.insert(
+                    0,
+                    Reaction {
+                        name: "Settings".into(),
+                        value: "⚙︎".into(),
+                    },
+                );
+            }
         }
         self.message = if self.results().is_empty() {
             "No matches"
@@ -69,6 +107,10 @@ impl Picker {
         };
     }
     fn submit(&mut self, tx: &mut Tx) {
+        if self.selected == 0 && self.settings_result() {
+            self.preferences(tx);
+            return;
+        }
         if let Some(item) = self.results().get(self.selected) {
             tx.copy_then(item.value.clone(), |s: &mut Self, result, _| {
                 if result.is_ok() {
@@ -114,6 +156,14 @@ impl Picker {
         true
     }
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.recording {
+            self.record(event);
+            return true;
+        }
+        if event.is_command(',') {
+            self.preferences(tx);
+            return true;
+        }
         if !matches!(self.screen, Screen::Search) {
             if event.key != Key::Escape {
                 return false;
@@ -136,12 +186,16 @@ impl Picker {
     fn back(&mut self, tx: &mut Tx) {
         tx.instant();
         self.message = "";
+        self.field = TextEdit::new("");
+        self.recording = false;
         if matches!(self.screen, Screen::Add { .. }) {
             self.screen = Screen::Exclusions;
-        } else {
+        } else if matches!(self.screen, Screen::Settings) {
             self.screen = Screen::Search;
             self.refresh();
             tx.focus("query", false);
+        } else {
+            self.screen = Screen::Settings;
         }
     }
 
@@ -310,10 +364,18 @@ fn exclusions(s: &Picker, t: &tok::Theme, accent: Color) -> El {
 }
 
 fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
-    let dark = cx.system_dark();
+    use crate::settings::Theme;
+    let dark = match s.settings.theme {
+        Theme::System => cx.system_dark(),
+        Theme::Light => false,
+        Theme::Dark => true,
+    };
     let t = tok::theme(dark);
-    if !matches!(s.screen, Screen::Search) {
+    if matches!(s.screen, Screen::Exclusions | Screen::Add { .. }) {
         return exclusions(s, &t, tok::accent(0, dark));
+    }
+    if !matches!(s.screen, Screen::Search) {
+        return preferences::view(s, &t, tok::accent(0, dark));
     }
     let mut panel = col()
         .w_full()
@@ -341,24 +403,19 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                 )
                 .child(
                     row()
-                        .key("exclusions")
+                        .key("settings")
                         .role("button")
-                        .label("Excluded apps")
+                        .label("Settings")
                         .focusable(true)
                         .center_y()
                         .h(34.)
                         .px(6.)
                         .child(
-                            text("Excluded apps")
-                                .font(type_::LABEL)
+                            text("⚙︎")
+                                .font(rune::TextStyle::new(21., 400.))
                                 .color(t.text_secondary),
                         )
-                        .on_press(|s: &mut Picker, tx: &mut Tx| {
-                            tx.instant();
-                            s.pending = None;
-                            s.message = "";
-                            s.screen = Screen::Exclusions;
-                        }),
+                        .on_press(Picker::preferences),
                 ),
         );
     for (i, item) in s
@@ -390,7 +447,8 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                 s.submit(tx)
             });
         let gif = s.gifs().is_some();
-        let emoji = emojis::get(&item.value).is_some();
+        let command = i == 0 && s.settings_result();
+        let emoji = command || emojis::get(&item.value).is_some();
         if let Some(Some(image)) = s.previews.get(i) {
             line = line.child(
                 el().size(64., 40.)
@@ -405,7 +463,7 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                     .color(fg),
             )
         }
-        let name = if gif {
+        let name = if gif || command {
             item.name.clone()
         } else {
             format!("{}{}", s.settings.trigger, item.name)
@@ -466,7 +524,6 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
 }
 
 pub fn run(settings: Settings) {
-    let hotkey = settings.hotkey.clone();
     let app = App::new(AppSpec {
         min_size: Some((310., 330.)),
         setup: Some(|s: &mut Picker, w| {
@@ -477,13 +534,32 @@ pub fn run(settings: Settings) {
         on_key: Some(Picker::key),
         ..AppSpec::without_init("Shrug", (364., 330.), view)
     });
+    #[cfg(target_os = "macos")]
+    let app = app
+        .window_options(
+            rune::WindowOptions::launcher_panel()
+                .visible(true)
+                .macos(|m| m.corner_radius(14.).shadow(true)),
+        )
+        .on_focus(|s, focused, _| {
+            if !focused && matches!(s.screen, Screen::Search) {
+                s.handle.hide();
+            }
+        });
     let handle = app.handle();
+    let ready = handle.clone();
     app.init(move || {
         let mut query = TextEdit::new("");
         query.focused = true;
         let catalog = Catalog::new(&settings);
         let mut s = Picker {
             screen: Screen::Search,
+            tray: None,
+            shortcut: None,
+            login: rune::login_item_status(),
+            field: TextEdit::new(""),
+            expansion: TextEdit::new(""),
+            recording: false,
             all: catalog.search("", usize::MAX),
             catalog,
             settings,
@@ -500,21 +576,26 @@ pub fn run(settings: Settings) {
         s.refresh();
         s
     })
-    .global_shortcut(&hotkey, |s, tx| {
-        if !s.settings.permits_foreground() {
-            return;
-        }
-        tx.instant();
-        s.screen = Screen::Search;
-        s.query = TextEdit::new("");
-        s.query.focused = true;
-        s.refresh();
-        if let Some(token) = tx.activation_token() {
-            s.handle.activate(token)
-        } else {
-            s.handle.open()
-        }
-        tx.focus("query", false);
+    .keep_running()
+    .on_ready(move |_: &rune::WindowHandle| {
+        ready.update(|s, _| {
+            if s.tray.is_none() {
+                s.tray = tray::create(s.handle.clone(), s.settings.inline);
+                #[cfg(target_os = "macos")]
+                s.handle.set_dock_icon(s.tray.is_none());
+            }
+            if s.shortcut.is_none() {
+                s.shortcut = s
+                    .settings
+                    .hotkey
+                    .parse()
+                    .and_then(|key| s.handle.register_shortcut(key, Picker::hotkey))
+                    .ok();
+                if s.shortcut.is_none() {
+                    s.message = "Shortcut unavailable";
+                }
+            }
+        });
     })
     .run();
 }

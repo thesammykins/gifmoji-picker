@@ -100,6 +100,7 @@ impl IBusEngine for Engine {
         let ch = key.key_char();
         if self.pending.is_empty() {
             if modified
+                || !self.settings.inline
                 || ch != self.settings.trigger.chars().next()
                 || !self.settings.permits_foreground()
             {

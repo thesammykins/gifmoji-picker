@@ -4862,6 +4862,7 @@ name = "shrug"
 version = "0.1.0"
 dependencies = [
  "active-win-pos-rs",
+ "cc",
  "directories",
  "emojis",
  "ibus-engine",

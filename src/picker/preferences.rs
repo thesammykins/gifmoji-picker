@@ -1,0 +1,394 @@
+use super::*;
+use crate::settings::Theme;
+use rune::LoginItemStatus;
+
+const HANDS: [&str; 6] = ["👋", "👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿"];
+
+impl Picker {
+    pub(super) fn preferences(&mut self, tx: &mut Tx) {
+        tx.instant();
+        self.pending = None;
+        self.field = TextEdit::new("");
+        self.recording = false;
+        self.message = "";
+        self.screen = Screen::Settings;
+    }
+    pub(super) fn change(&mut self, f: impl FnOnce(&mut Settings)) -> bool {
+        let mut next = self.settings.clone();
+        f(&mut next);
+        if next.save().is_err() {
+            self.message = "Couldn’t save settings";
+            return false;
+        }
+        if next.skin_tone != self.settings.skin_tone || next.shortcuts != self.settings.shortcuts {
+            self.catalog = Catalog::new(&next);
+            self.all = self.catalog.search("", usize::MAX);
+        }
+        self.settings = next;
+        self.message = "";
+        true
+    }
+    pub(super) fn record(&mut self, e: &KeyEvent) {
+        if e.key == Key::Escape {
+            self.recording = false;
+            self.message = "";
+            return;
+        }
+        let key = match &e.key {
+            Key::Command(c) => c.to_string(),
+            Key::Text(k) if k == " " => "space".into(),
+            Key::Text(k) => k.to_lowercase(),
+            _ => return,
+        };
+        let mut chord = String::new();
+        for (held, label) in [
+            (e.mods.ctrl, "ctrl+"),
+            (e.mods.logo, "super+"),
+            (e.mods.alt, "alt+"),
+            (e.mods.shift, "shift+"),
+        ] {
+            if held {
+                chord.push_str(label)
+            }
+        }
+        chord.push_str(&key);
+        if !e.mods.ctrl && !e.mods.logo && !e.mods.alt {
+            self.message = "Hold a modifier with the key";
+            return;
+        }
+        self.recording = false;
+        let Ok(shortcut) = chord.parse::<rune::Shortcut>() else {
+            self.message = "Unsupported shortcut";
+            return;
+        };
+        if self.settings.hotkey.parse().ok().as_ref() == Some(&shortcut) && self.shortcut.is_some()
+        {
+            self.message = "";
+            return;
+        }
+        let Ok(id) = self.handle.register_shortcut(shortcut, Picker::hotkey) else {
+            self.message = "Shortcut unavailable";
+            return;
+        };
+        let old = if self.change(|s| s.hotkey = chord) {
+            self.shortcut.replace(id)
+        } else {
+            Some(id)
+        };
+        if let Some(id) = old {
+            let _ = self.handle.unregister_shortcut(id);
+        }
+    }
+    fn trigger(&mut self, tx: &mut Tx) {
+        let trigger = self.field.text.clone();
+        if self.change(|s| s.trigger = trigger) {
+            self.back(tx)
+        } else {
+            self.message = "Use one punctuation mark or repeat it twice"
+        }
+    }
+    fn add(&mut self, tx: &mut Tx) {
+        let name = self
+            .field
+            .text
+            .trim()
+            .trim_start_matches(&self.settings.trigger)
+            .to_owned();
+        let value = self.expansion.text.clone();
+        if name.is_empty() || value.trim().is_empty() {
+            self.message = "Enter a shortcut and expansion";
+            return;
+        }
+        if self.settings.shortcuts.contains_key(&name) {
+            self.message = "Shortcut already exists";
+            return;
+        }
+        if self.change(|s| {
+            s.shortcuts.insert(name, value);
+        }) {
+            self.field = TextEdit::new("");
+            self.expansion = TextEdit::new("");
+            tx.focus("field", false)
+        }
+    }
+    fn credential(&mut self, remove: bool) {
+        let key = (!remove).then(|| self.field.text.clone());
+        if key.as_ref().is_some_and(|k| k.trim().is_empty()) {
+            self.message = "Enter a key first";
+            return;
+        }
+        self.field = TextEdit::new("");
+        self.message = "Updating key…";
+        let h = self.handle.clone();
+        std::thread::spawn(move || {
+            let message = match klipy::store(key.as_deref()) {
+                Err(_) => "Key store unavailable",
+                Ok(()) if remove => "Key removed",
+                Ok(()) => "Key saved",
+            };
+            h.update(move |s, _| {
+                if matches!(s.screen, Screen::Klipy) {
+                    s.message = message
+                }
+            });
+        });
+    }
+}
+
+pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
+    let button = |label: &str| {
+        row()
+            .key(label.to_owned())
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .h(36.)
+            .px(6.)
+            .center_y()
+            .child(text(label).color(accent).font(type_::BODY))
+    };
+    let line = |label: &str, value: &str| {
+        row()
+            .key(label.to_owned())
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .h(38.)
+            .px(8.)
+            .center_y()
+            .child(text(label).font(type_::BODY).color(t.text))
+            .child(spacer())
+            .child(text(value).font(type_::BODY).color(accent))
+    };
+    let field = |label: &str| {
+        text_input(&s.field, type_::BODY.lh(26.))
+            .key("field")
+            .single_line()
+            .label(label)
+            .placeholder(label, t.text_secondary)
+            .color(t.text)
+            .grow(1.)
+            .on_edit(|s: &mut Picker| &mut s.field)
+    };
+    let title = match s.screen {
+        Screen::Settings => "Settings",
+        Screen::Keyboard => "Keyboard",
+        Screen::Appearance => "Appearance",
+        Screen::Shortcuts => "Shortcuts",
+        Screen::Klipy => "KLIPY",
+        _ => unreachable!(),
+    };
+    let mut panel = col().w_full().h_full().padding(10.).fill(t.card).child(
+        row()
+            .h(42.)
+            .center_y()
+            .gap(10.)
+            .child(button("‹ Back").on_press(Picker::back))
+            .child(
+                text(title)
+                    .font(rune::TextStyle::new(16., 600.))
+                    .color(t.text),
+            ),
+    );
+    let mut body = col().key(title).grow(1.).scroll(rune::ScrollSpec {
+        stick_bottom: false,
+    });
+    match s.screen {
+        Screen::Settings => {
+            let login = matches!(s.login, LoginItemStatus::Enabled);
+            body = body
+                .child(
+                    line(
+                        "Open at login",
+                        match s.login {
+                            LoginItemStatus::Enabled => "On",
+                            LoginItemStatus::RequiresApproval => "Needs approval",
+                            _ => "Off",
+                        },
+                    )
+                    .on_press(move |s: &mut Picker| {
+                        let h = s.handle.clone();
+                        std::thread::spawn(move || {
+                            let result = rune::set_login_item(!login);
+                            h.update(move |s, _| match result {
+                                Ok(state) => s.login = state,
+                                Err(_) => s.message = "Couldn’t change login item",
+                            });
+                        });
+                    }),
+                )
+                .child(
+                    line(
+                        "Inline suggestions",
+                        if s.settings.inline { "On" } else { "Off" },
+                    )
+                    .on_press(Picker::toggle_inline),
+                );
+            for (label, value) in [
+                ("Keyboard", s.settings.trigger.clone()),
+                ("Appearance", HANDS[s.settings.skin_tone].to_string()),
+                ("Shortcuts", s.settings.shortcuts.len().to_string()),
+                ("Excluded apps", s.settings.excluded_apps.len().to_string()),
+                ("KLIPY", String::new()),
+            ] {
+                body = body.child(line(label, &format!("{value}   ›")).on_press(
+                    move |s: &mut Picker, tx: &mut Tx| {
+                        tx.instant();
+                        s.message = "";
+                        s.field = TextEdit::new("");
+                        s.screen = match label {
+                            "Keyboard" => {
+                                s.field = TextEdit::new(&s.settings.trigger);
+                                Screen::Keyboard
+                            }
+                            "Appearance" => Screen::Appearance,
+                            "Shortcuts" => {
+                                s.expansion = TextEdit::new("");
+                                tx.focus("field", false);
+                                Screen::Shortcuts
+                            }
+                            "Excluded apps" => Screen::Exclusions,
+                            _ => {
+                                tx.focus("field", false);
+                                Screen::Klipy
+                            }
+                        };
+                    },
+                ));
+            }
+        }
+        Screen::Keyboard => {
+            body = body
+                .child(
+                    line(
+                        "Open picker",
+                        if s.recording {
+                            "Press shortcut…"
+                        } else {
+                            &s.settings.hotkey
+                        },
+                    )
+                    .on_press(|s: &mut Picker| s.recording = !s.recording),
+                )
+                .child(
+                    row()
+                        .px(8.)
+                        .h(42.)
+                        .gap(16.)
+                        .center_y()
+                        .child(text("Trigger").color(t.text))
+                        .child(field("Trigger").on_submit(Picker::trigger))
+                        .child(button("Done").on_press(Picker::trigger)),
+                );
+        }
+        Screen::Appearance => {
+            let mut tones = row()
+                .px(8.)
+                .h(48.)
+                .center_y()
+                .child(text("Skin tone").color(t.text))
+                .child(spacer());
+            for (i, v) in HANDS.iter().enumerate() {
+                tones = tones.child(
+                    button(v)
+                        .radius(6.)
+                        .fill(if s.settings.skin_tone == i {
+                            accent
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .on_press(move |s: &mut Picker| {
+                            s.change(|v| v.skin_tone = i);
+                        }),
+                );
+            }
+            body = body
+                .child(
+                    line(
+                        "Theme",
+                        match s.settings.theme {
+                            Theme::System => "System ›",
+                            Theme::Dark => "Dark ›",
+                            Theme::Light => "Light ›",
+                        },
+                    )
+                    .on_press(|s: &mut Picker| {
+                        s.change(|v| {
+                            v.theme = match v.theme {
+                                Theme::System => Theme::Dark,
+                                Theme::Dark => Theme::Light,
+                                Theme::Light => Theme::System,
+                            }
+                        });
+                    }),
+                )
+                .child(tones);
+        }
+        Screen::Shortcuts => {
+            body = body.child(
+                row()
+                    .px(8.)
+                    .h(42.)
+                    .gap(8.)
+                    .center_y()
+                    .child(field("Shortcut"))
+                    .child(
+                        text_input(&s.expansion, type_::BODY.lh(26.))
+                            .key("expansion")
+                            .label("Expansion")
+                            .single_line()
+                            .placeholder("Expansion", t.text_secondary)
+                            .color(t.text)
+                            .grow(1.)
+                            .on_edit(|s: &mut Picker| &mut s.expansion)
+                            .on_submit(Picker::add),
+                    )
+                    .child(button("Add").on_press(Picker::add)),
+            );
+            for (name, value) in &s.settings.shortcuts {
+                let name = name.clone();
+                body = body.child(
+                    row()
+                        .h(38.)
+                        .px(8.)
+                        .center_y()
+                        .child(
+                            text(format!("{}{name}   {value}", s.settings.trigger))
+                                .color(t.text)
+                                .truncate_fade(),
+                        )
+                        .child(spacer())
+                        .child(button("Remove").key(format!("remove-{name}")).on_press(
+                            move |s: &mut Picker| {
+                                s.change(|v| {
+                                    v.shortcuts.remove(&name);
+                                });
+                            },
+                        )),
+                );
+            }
+        }
+        Screen::Klipy => {
+            body = body
+                .child(
+                    row()
+                        .h(42.)
+                        .px(8.)
+                        .center_y()
+                        .child(
+                            field("API key")
+                                .secure()
+                                .on_submit(|s: &mut Picker, _: &mut Tx| s.credential(false)),
+                        )
+                        .child(button("Save").on_press(|s: &mut Picker| s.credential(false))),
+                )
+                .child(button("Remove saved key").on_press(|s: &mut Picker| s.credential(true)));
+        }
+        _ => unreachable!(),
+    }
+    panel = panel.child(body);
+    if !s.message.is_empty() {
+        panel = panel.child(text(s.message).font(type_::LABEL).color(t.text))
+    }
+    panel
+}
