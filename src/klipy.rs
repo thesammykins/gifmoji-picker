@@ -44,6 +44,24 @@ pub fn store(key: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub fn download_gif(url: &str) -> Option<Vec<u8>> {
+    // Only called for a selected, validated KLIPY result, never a preview.
+    ureq::get(url)
+        .config()
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(5)))
+        .build()
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(20_000_000)
+        .read_to_vec()
+        .ok()
+        .filter(|data| data.starts_with(b"GIF89a") || data.starts_with(b"GIF87a"))
+}
+
 pub fn search(query: &str) -> Results {
     let key = match std::env::var("KLIPY_API_KEY") {
         Ok(k) if !k.trim().is_empty() => k,

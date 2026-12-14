@@ -19,7 +19,7 @@ For inline completion, choose **Set up inline → Allow access**. In System Sett
 
 Type `:` at the start of a line or after whitespace. You can change the trigger to `::` in Settings → Keyboard. Drag the inline header to move suggestions for this shortcut. The next one opens at the new cursor. The standalone picker remembers its position while Shrug runs.
 
-Shrug checks up to 67 UTF-16 units before the cursor in the focused editable field. It skips secure fields and excluded apps, matches locally and replaces only the shortcut without using the clipboard. While suggestions are open, Shrug handles the arrow keys, Return and Escape. Editors that don't expose text ranges, cursor bounds or replacement through macOS Accessibility may need the standalone picker.
+Shrug checks up to 67 UTF-16 units before the cursor in the focused editable field. It skips secure fields and excluded apps, matches locally and replaces only the shortcut. Emoji, text and inline links leave the clipboard alone. Pasting a GIF uses the clipboard. While suggestions are open, Shrug handles the arrow keys, Return and Escape. Editors that don't expose text ranges, cursor bounds or replacement through macOS Accessibility may need the standalone picker.
 
 ## Run from source
 
@@ -50,6 +50,8 @@ Restart IBus or sign out and back in. Select **Shrug** as your input source and 
 
 Get a [KLIPY API key](https://partner.klipy.com/api-keys) and run `cargo run --locked -- --set-klipy-key`. The prompt hides your input and saves the key in the OS credential store. On Linux this needs an unlocked Secret Service provider. Use `--remove-klipy-key` to delete it. A non-empty `KLIPY_API_KEY` environment variable takes precedence.
 
-In the picker or inline on macOS, type `:wave`, press ↓ to select **Search KLIPY**, then press Return. Choose a GIF to copy its URL in the picker or insert it inline. Esc returns to local results. You can also type `:gif wave` in the standalone picker. Only explicit GIF searches contact KLIPY.
+In the picker or inline on macOS, type `:wave`, press ↓ to select **Search KLIPY**, then press Return. Esc returns to local results. You can also type `:gif wave` in the standalone picker. Only explicit GIF searches and downloads contact KLIPY.
+
+On macOS, click a GIF or press **Return** to copy the original GIF and its link as one clipboard item. Inline, Shrug also invokes the app’s Paste command. The receiving app chooses the format, so a text field gets the link and some editors may show a still image. Use **Shift+Return** for just the link. Shrug also uses the link if the download fails, exceeds 20 MB or takes longer than five seconds, or if it can’t find a Paste command. Other platforms copy the link.
 
 In **Settings → KLIPY**, save your key and choose **After best match** (default) or **Last**. With Last, press ↑ from the first result to jump to GIF search. If nothing matches locally, GIF search is the only result. Linux IBus suggestions remain local.

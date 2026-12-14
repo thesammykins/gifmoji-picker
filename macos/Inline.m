@@ -6,6 +6,7 @@
 extern bool shrug_permits(const char *, const char *);
 extern const char *shrug_matches(const char *, size_t *);
 extern bool shrug_gifs(const char *, void *);
+extern void shrug_download_gif(const char *, void *);
 extern void shrug_show_settings(bool);
 extern void shrug_inserted(void);
 
@@ -140,6 +141,40 @@ void append_gif(void *context, const char *url, const char *title, const void *d
     [items addObject:@[url ? @(url) : @"", @(title), [NSData dataWithBytes:data length:length]]];
 }
 
+void set_gif_data(void *context, const void *data, size_t length) {
+    [(__bridge NSMutableData *)context appendBytes:data length:length];
+}
+
+static BOOL writeGIF(NSString *url, NSData *data) {
+    NSPasteboardItem *item = [NSPasteboardItem new];
+    if (data.length) [item setData:data forType:@"com.compuserve.gif"];
+    if (![item setString:url forType:NSPasteboardTypeString]) return NO;
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    [board clearContents];
+    return [board writeObjects:@[item]];
+}
+
+bool copy_gif_item(const char *url, const void *data, size_t length) {
+    return writeGIF(@(url), [NSData dataWithBytes:data length:length]);
+}
+
+// Invoke the target's standard Paste command, never a system-wide keystroke.
+static id pasteCommand(AXUIElementRef app) {
+    id bar = attribute(app, kAXMenuBarAttribute);
+    if (!bar) return nil;
+    for (id top in attribute((__bridge AXUIElementRef)bar, kAXChildrenAttribute)) {
+        id menu = [attribute((__bridge AXUIElementRef)top, kAXChildrenAttribute) firstObject];
+        if (!menu) continue;
+        for (id item in attribute((__bridge AXUIElementRef)menu, kAXChildrenAttribute)) {
+            AXUIElementRef command = (__bridge AXUIElementRef)item;
+            if ([attribute(command, kAXMenuItemCmdCharAttribute) isEqual:@"V"] &&
+                [attribute(command, kAXMenuItemCmdModifiersAttribute) isEqual:@0] &&
+                [attribute(command, kAXEnabledAttribute) boolValue]) return item;
+        }
+    }
+    return nil;
+}
+
 @interface Suggestions : NSObject {
     AXObserverRef observer;
     AXUIElementRef app, field;
@@ -151,7 +186,7 @@ void append_gif(void *context, const char *url, const char *title, const void *d
     NSArray<MatchButton *> *buttons;
     NSArray<NSArray *> *rows, *localRows;
     NSUInteger gifIndex, generation;
-    BOOL loading, needsKey;
+    BOOL loading, needsKey, pasting;
     NSString *token;
     CFRange replacement;
     NSUInteger selected;
@@ -164,7 +199,7 @@ void append_gif(void *context, const char *url, const char *title, const void *d
 - (void)focus;
 - (void)queueRefresh;
 - (void)dismiss;
-- (BOOL)navigate:(int)key;
+- (BOOL)navigate:(int)key shift:(BOOL)shift;
 @end
 
 static void changed(AXObserverRef source, AXUIElementRef element, CFStringRef name, void *context) {
@@ -181,8 +216,9 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     Suggestions *suggestions = (__bridge Suggestions *)context;
     if (type == kCGEventTapDisabledByTimeout) [suggestions dismiss];
     if (type != kCGEventKeyDown) return event;
-    if (CGEventGetFlags(event) & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskShift)) return event;
-    return [suggestions navigate:(int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)] ? NULL : event;
+    CGEventFlags flags = CGEventGetFlags(event);
+    if (flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate)) return event;
+    return [suggestions navigate:(int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) shift:(flags & kCGEventFlagMaskShift) != 0] ? NULL : event;
 }
 
 @implementation Suggestions
@@ -265,6 +301,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     if (navigation && CGEventTapIsEnabled(navigation)) CGEventTapEnable(navigation, false);
     if (panel.visible) [panel orderOut:nil];
     token = nil;
+    pasting = NO;
     header.stringValue = @"";
     rows = nil;
     localRows = nil;
@@ -353,7 +390,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 }
 
 - (void)hover:(NSButton *)sender {
-    if ((NSUInteger)sender.tag >= rows.count || (NSUInteger)sender.tag == selected) return;
+    if (pasting || (NSUInteger)sender.tag >= rows.count || (NSUInteger)sender.tag == selected) return;
     selected = sender.tag;
     [self highlight];
 }
@@ -388,6 +425,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     BOOL fresh = !token || replacement.location != range.location;
     if (!fresh && [next isEqual:token]) return;
     NSString *term = [next substringFromIndex:self.trigger.length];
+    pasting = NO;
     generation++;
     localRows = nil;
     gifIndex = NSNotFound;
@@ -469,17 +507,18 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     });
 }
 
-- (BOOL)insert {
-    if (![self validSelection]) { [self dismiss]; return NO; }
-    if (localRows && needsKey) { [self dismiss]; shrug_show_settings(true); return YES; }
-    if (localRows ? ![rows[selected][0] length] : selected == gifIndex) {
-        [self searchGIFs];
-        return YES;
-    }
-    NSString *value = rows[selected][0];
-    BOOL settings = [[token substringFromIndex:self.trigger.length].lowercaseString isEqual:@"settings"];
+- (BOOL)replace:(NSString *)value gif:(NSData *)gif {
+    id paste = gif.length ? pasteCommand(app) : nil;
+    if (gif.length && ![self validSelection]) { [self dismiss]; return NO; }
+    BOOL settings = !localRows && [[token substringFromIndex:self.trigger.length].lowercaseString isEqual:@"settings"];
     [self dismiss];
     if (AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute, (__bridge CFTypeRef)rangeValue(replacement)) != kAXErrorSuccess) return NO;
+    if (paste && writeGIF(value, gif)) {
+        AXError result = AXUIElementPerformAction((__bridge AXUIElementRef)paste, kAXPressAction);
+        // A timeout doesn't tell us whether the app already pasted.
+        if (result == kAXErrorCannotComplete) return YES;
+        if (result == kAXErrorSuccess) { shrug_inserted(); return YES; }
+    }
     if (AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute, (__bridge CFStringRef)(settings ? @"" : value)) != kAXErrorSuccess) {
         AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute, (__bridge CFTypeRef)rangeValue(CFRangeMake(replacement.location + replacement.length, 0)));
         return NO;
@@ -488,20 +527,53 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     return YES;
 }
 
-- (void)choose:(NSButton *)sender { selected = sender.tag; [self insert]; }
-- (BOOL)navigate:(int)key {
+- (BOOL)insertLinkOnly:(BOOL)linkOnly {
+    if (![self validSelection]) { [self dismiss]; return NO; }
+    if (localRows && needsKey) { [self dismiss]; shrug_show_settings(true); return YES; }
+    if (localRows ? ![rows[selected][0] length] : selected == gifIndex) {
+        [self searchGIFs];
+        return YES;
+    }
+    NSString *value = rows[selected][0];
+    if (!localRows || linkOnly) return [self replace:value gif:nil];
+    if (pasting) return YES;
+    pasting = YES;
+    header.stringValue = @"Loading GIF…";
+    NSUInteger request = ++generation;
+    NSInteger clipboard = NSPasteboard.generalPasteboard.changeCount;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableData *data = [NSMutableData data];
+        shrug_download_gif(value.UTF8String, (__bridge void *)data);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (request != self->generation) return;
+            if (![self validSelection]) { [self dismiss]; return; }
+            [self replace:value gif:clipboard == NSPasteboard.generalPasteboard.changeCount ? data : nil];
+        });
+    });
+    return YES;
+}
+
+- (void)choose:(NSButton *)sender {
+    if (pasting) return;
+    selected = sender.tag;
+    [self insertLinkOnly:NO];
+}
+- (BOOL)navigate:(int)key shift:(BOOL)shift {
     if (!rows.count) return NO;
-    if (key == kVK_Return || key == kVK_ANSI_KeypadEnter) return [self insert];
+    BOOL enter = key == kVK_Return || key == kVK_ANSI_KeypadEnter;
+    if (shift && !(enter && localRows && [rows[selected][0] length])) return NO;
+    if (enter) return [self insertLinkOnly:shift];
     if (key != kVK_Escape && key != kVK_UpArrow && key != kVK_DownArrow) return NO;
     if (![self validSelection]) { [self dismiss]; return NO; }
     if (key == kVK_Escape && localRows) {
+        pasting = NO;
         generation++;
         rows = localRows;
         localRows = nil;
         selected = gifIndex;
         [self present:NO];
     } else if (key == kVK_Escape) [self dismiss];
-    else {
+    else if (!pasting) {
         selected = (selected + rows.count + (key == kVK_DownArrow ? 1 : -1)) % rows.count;
         [self highlight];
     }

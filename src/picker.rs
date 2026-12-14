@@ -55,6 +55,8 @@ struct Picker {
     selected: usize,
     message: &'static str,
     pending: Option<Receiver<klipy::Results>>,
+    #[cfg(target_os = "macos")]
+    copying: Option<Receiver<(String, Option<Vec<u8>>)>>,
     wake: Waker,
     cache: Option<ImageCache>,
 }
@@ -104,6 +106,10 @@ impl Picker {
         self.results().len() + usize::from(self.gif_action().is_some())
     }
     fn refresh(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            self.copying = None;
+        }
         self.pending = None;
         self.selected = 0;
         self.previews.clear();
@@ -142,7 +148,7 @@ impl Picker {
         tx.focus("query", false);
         self.search_gifs();
     }
-    fn submit(&mut self, tx: &mut Tx) {
+    fn submit(&mut self, tx: &mut Tx, _link_only: bool) {
         if self.selected == 0 && self.settings_result() {
             self.preferences(tx);
             return;
@@ -155,6 +161,29 @@ impl Picker {
             self.screen = Screen::Klipy;
             tx.focus("field", false);
             return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.gifs().is_some()
+            && let Some(item) = self.rows.get(index)
+        {
+            if !_link_only {
+                if self.copying.is_some() {
+                    return;
+                }
+                let url = item.value.clone();
+                let (sender, receiver) = mpsc::channel();
+                self.copying = Some(receiver);
+                self.message = "Copying GIF…";
+                let wake = self.wake.clone();
+                std::thread::spawn(move || {
+                    let data = klipy::download_gif(&url);
+                    if sender.send((url, data)).is_ok() {
+                        wake()
+                    }
+                });
+                return;
+            }
+            self.copying = None;
         }
         if let Some(item) = self.results().get(index) {
             #[cfg(target_os = "macos")]
@@ -192,6 +221,16 @@ impl Picker {
         }
     }
     fn poll(&mut self, _: f64, _: &mut Tx) -> bool {
+        #[cfg(target_os = "macos")]
+        if let Some((url, data)) = self.copying.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.copying = None;
+            if mac::copy_gif(&url, data.as_deref().unwrap_or_default()) {
+                self.handle.hide();
+            } else {
+                self.message = "Couldn’t copy selection";
+            }
+            return true;
+        }
         let Some(result) = self.pending.as_ref().and_then(|r| r.try_recv().ok()) else {
             return false;
         };
@@ -230,6 +269,10 @@ impl Picker {
             return true;
         }
         let n = self.count();
+        #[cfg(target_os = "macos")]
+        if self.copying.is_some() && matches!(event.key, Key::Down | Key::Up) {
+            return true;
+        }
         match event.key {
             Key::Down if n > 0 => self.selected = (self.selected + 1) % n,
             Key::Up if n > 0 => self.selected = (self.selected + n - 1) % n,
@@ -239,7 +282,7 @@ impl Picker {
                 self.selected = self.gif_action().unwrap_or(0);
             }
             Key::Escape => self.handle.hide(),
-            Key::Enter => self.submit(tx),
+            Key::Enter => self.submit(tx, event.mods.shift),
             _ => return false,
         }
         tx.instant();
@@ -489,7 +532,7 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                     .on_edit(|s: &mut Picker| &mut s.query)
                     .on_input_change(|s: &mut Picker, _| s.refresh())
                     .on_input_key(Picker::key)
-                    .on_submit(Picker::submit),
+                    .on_submit(|s: &mut Picker, tx| s.submit(tx, false)),
             )
             .child(
                 row()
@@ -533,8 +576,12 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                 Color::TRANSPARENT
             })
             .on_press(move |s: &mut Picker, tx: &mut Tx| {
+                #[cfg(target_os = "macos")]
+                if s.copying.is_some() {
+                    return;
+                }
                 s.selected = i;
-                s.submit(tx)
+                s.submit(tx, false)
             });
         let Some(item) = item else {
             line = line
@@ -614,7 +661,7 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                         .font(type_::BODY)
                         .color(tok::accent(0, dark)),
                 )
-                .on_press(Picker::submit),
+                .on_press(|s: &mut Picker, tx: &mut Tx| s.submit(tx, false)),
         );
     } else if !s.message.is_empty() {
         panel = panel.child(
@@ -648,6 +695,7 @@ pub fn run(settings: Settings) {
         )
         .on_focus(|s, focused, _| {
             if !focused && matches!(s.screen, Screen::Search) {
+                s.copying = None;
                 s.handle.hide();
             }
         });
@@ -680,6 +728,8 @@ pub fn run(settings: Settings) {
             selected: 0,
             message: "",
             pending: None,
+            #[cfg(target_os = "macos")]
+            copying: None,
             wake: std::sync::Arc::new(|| {}),
             cache: None,
         };

@@ -9,6 +9,8 @@ unsafe extern "C" {
     fn inline_trusted() -> bool;
     fn permission_pane() -> *const c_char;
     fn can_try_textedit() -> bool;
+    fn copy_gif_item(url: *const c_char, data: *const u8, len: usize) -> bool;
+    fn set_gif_data(context: *mut c_void, data: *const u8, len: usize);
     fn append_gif(
         context: *mut c_void,
         url: *const c_char,
@@ -18,6 +20,19 @@ unsafe extern "C" {
     );
     fn request_access();
     fn dismiss_inline();
+}
+
+pub(super) fn copy_gif(url: &str, data: &[u8]) -> bool {
+    let url = CString::new(url).unwrap();
+    unsafe { copy_gif_item(url.as_ptr(), data.as_ptr(), data.len()) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn shrug_download_gif(url: *const c_char, context: *mut c_void) {
+    let url = unsafe { CStr::from_ptr(url) }.to_string_lossy();
+    if let Some(data) = klipy::download_gif(&url) {
+        unsafe { set_gif_data(context, data.as_ptr(), data.len()) };
+    }
 }
 
 // AppKit and the AX observer both call back on the main run loop. Keep the

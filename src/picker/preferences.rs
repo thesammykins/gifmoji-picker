@@ -29,6 +29,7 @@ impl Picker {
         {
             self.guide.practice = false;
             self.guide.from_setup = false;
+            self.copying = None;
         }
         self.pending = None;
         self.field = TextEdit::new("");
