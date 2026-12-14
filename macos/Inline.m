@@ -670,6 +670,23 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         [self commitWebText:settings ? @"" : value shortcut:shortcut paste:paste gif:gif attempts:10];
         return YES;
     }
+    // TextEdit can accept an autocorrection and collapse our selection as we set it.
+    CFRange selectedRange;
+    if (!unpack(attribute(field, kAXSelectedTextRangeAttribute), kAXValueCFRangeType, &selectedRange)) return NO;
+    if (!selectedRange.length) {
+        CFIndex length = selectedRange.location - replacement.location;
+        if (length < replacement.length || length > replacement.length + 1 || ![self current]) return NO;
+        CFRange corrected = CFRangeMake(replacement.location, length);
+        NSString *text = forRange(field, kAXStringForRangeParameterizedAttribute, corrected);
+        if (![text isKindOfClass:NSString.class] || ![text hasPrefix:self.trigger] || [text hasSuffix:@" "] ||
+            ![[text.lowercaseString stringByReplacingOccurrencesOfString:@" " withString:@""] isEqual:shortcut.lowercaseString]) return NO;
+        replacement = corrected;
+        shortcut = text;
+        if (AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute, (__bridge CFTypeRef)rangeValue(replacement)) != kAXErrorSuccess ||
+            !unpack(attribute(field, kAXSelectedTextRangeAttribute), kAXValueCFRangeType, &selectedRange)) return NO;
+    }
+    if (selectedRange.location != replacement.location || selectedRange.length != replacement.length ||
+        ![shortcut isEqual:forRange(field, kAXStringForRangeParameterizedAttribute, selectedRange)]) return NO;
     if ([self pasteGIF:gif url:value command:paste]) return YES;
     if (AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute, (__bridge CFStringRef)(settings ? @"" : value)) != kAXErrorSuccess) {
         AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute, (__bridge CFTypeRef)rangeValue(CFRangeMake(replacement.location + replacement.length, 0)));

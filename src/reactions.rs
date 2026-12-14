@@ -56,14 +56,14 @@ fn fold(s: &str) -> String {
     if s.starts_with('-') {
         return s;
     }
-    s.replace(['-', '_', ' '], "")
+    s.replace(['-', '_', ' ', ':', '’', '\'', ',', '.', '\u{fe0f}'], "")
 }
 
 struct Entry {
     reaction: Reaction,
     key: String,
     aliases: Vec<String>,
-    keywords: String,
+    keywords: Vec<String>,
 }
 
 pub struct Catalog(Vec<Entry>);
@@ -101,20 +101,31 @@ fn variant(emoji: &'static emojis::Emoji, gender: Gender) -> &'static emojis::Em
 
 impl Catalog {
     pub fn new(settings: &Settings) -> Self {
+        let mut keywords: std::collections::HashMap<_, _> =
+            include_str!("../assets/emoji-keywords.tsv")
+                .lines()
+                .filter_map(|line| {
+                    let (glyph, words) = line.split_once('\t')?;
+                    Some((
+                        emojis::get(glyph)?.as_str(),
+                        words.split('\t').map(fold).collect::<Vec<_>>(),
+                    ))
+                })
+                .collect();
         let mut entries = Vec::new();
-        let mut add = |name: &str, label: String, value: &str, aliases, keywords: &str| {
+        let mut add = |name: String, value: &str, aliases, keywords| {
             entries.push(Entry {
+                key: fold(&name),
                 reaction: Reaction {
-                    name: label,
+                    name,
                     value: value.into(),
                 },
-                key: fold(name),
                 aliases,
-                keywords: fold(keywords),
+                keywords,
             });
         };
         for (name, value) in &settings.shortcuts {
-            add(name, name.clone(), value, vec![], "");
+            add(name.clone(), value, vec![], vec![]);
         }
         for emoji in emojis::iter() {
             let chosen = variant(emoji, settings.gender);
@@ -122,18 +133,19 @@ impl Catalog {
                 .skin_tones()
                 .and_then(|mut tones| tones.nth(settings.skin_tone))
                 .unwrap_or(chosen);
-            let aliases = emoji.shortcodes().skip(1).map(fold).collect();
-            let name = emoji.shortcode().unwrap_or(emoji.name());
+            let mut aliases: Vec<_> = emoji.shortcodes().map(fold).collect();
+            if emoji.as_str() == "🤙" {
+                aliases.push("hangloose".into());
+            }
             add(
-                name,
                 emoji.name().into(),
                 chosen.as_str(),
                 aliases,
-                emoji.name(),
+                keywords.remove(emoji.as_str()).unwrap_or_default(),
             );
         }
         for &(name, value) in FACES {
-            add(name, readable(name), value, vec![], "");
+            add(readable(name), value, vec![], vec![]);
         }
         Self(entries)
     }
@@ -147,10 +159,19 @@ impl Catalog {
                 .map(|e| e.reaction.clone())
                 .collect();
         }
+        // A pasted glyph already expresses the desired gender and skin tone.
+        if let Some(emoji) = emojis::get(query) {
+            return vec![Reaction {
+                name: emoji.name().into(),
+                value: emoji.as_str().into(),
+            }];
+        }
         let term = fold(query);
         let mut exact = vec![];
         let mut prefix = vec![];
+        let mut keyword = vec![];
         let mut other = vec![];
+        let mut related = vec![];
         for entry in &self.0 {
             let bucket = if entry.key == term
                 || entry.reaction.value == query
@@ -163,10 +184,17 @@ impl Catalog {
                 || entry.aliases.iter().any(|key| key.starts_with(&term))
             {
                 &mut prefix
+            } else if entry.keywords.contains(&term) {
+                &mut keyword
             } else if other.len() < limit
-                && (entry.key.contains(&term) || entry.keywords.contains(&term))
+                && (entry.key.contains(&term)
+                    || entry.aliases.iter().any(|key| key.contains(&term)))
             {
                 &mut other
+            } else if related.len() < limit
+                && entry.keywords.iter().any(|word| word.starts_with(&term))
+            {
+                &mut related
             } else {
                 continue;
             };
@@ -175,7 +203,9 @@ impl Catalog {
         exact
             .into_iter()
             .chain(prefix)
+            .chain(keyword)
             .chain(other)
+            .chain(related)
             .take(limit)
             .cloned()
             .collect()
