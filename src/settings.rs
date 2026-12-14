@@ -76,7 +76,7 @@ pub struct Settings {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub enum Setup {
     Welcome,
-    Input,
+    #[serde(alias = "Input")]
     Finished,
 }
 

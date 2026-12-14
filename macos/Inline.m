@@ -143,6 +143,7 @@ void append_gif(void *context, const char *url, const char *title, const void *d
 @interface Suggestions : NSObject {
     AXObserverRef observer;
     AXUIElementRef app, field;
+    NSUInteger retries;
     CFMachPortRef navigation;
     pid_t pid;
     NSPanel *panel;
@@ -271,6 +272,19 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 }
 
 - (void)watch {
+    retries = 0;
+    [self attach];
+}
+
+- (void)retry {
+    if (retries >= 12) return;
+    NSTimeInterval delay = retries == 0 ? 0.1 : retries == 1 ? 0.4 : 1.0;
+    retries++;
+    [self performSelector:@selector(attach) withObject:nil afterDelay:delay];
+}
+
+- (void)attach {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(attach) object:nil];
     [self dismiss];
     if (observer) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopCommonModes);
@@ -279,13 +293,28 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     if (field) { CFRelease(field); field = NULL; }
     if (app) { CFRelease(app); app = NULL; }
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-    if (!self.enabled || !front || !shrug_permits(front.localizedName.UTF8String ?: "", front.bundleIdentifier.UTF8String ?: "") || !permitted(front.bundleIdentifier)) return;
+    if (!self.enabled || !front || !shrug_permits(front.localizedName.UTF8String ?: "", front.bundleIdentifier.UTF8String ?: "")) return;
     pid = front.processIdentifier;
-    if (AXObserverCreate(pid, changed, &observer) != kAXErrorSuccess) return;
     app = AXUIElementCreateApplication(pid);
     AXUIElementSetMessagingTimeout(app, 0.08);
+    if (!permitted(front.bundleIdentifier)) {
+        // Ask First needs an actual AX request. Only ask about app state,
+        // never the focused field, until the per-app check succeeds.
+        if (!retries && scopedAccess() && front.bundleIdentifier.length && inline_trusted())
+            attribute(app, kAXFrontmostAttribute);
+        [self retry];
+        return;
+    }
+    if (AXObserverCreate(pid, changed, &observer) != kAXErrorSuccess) {
+        [self retry];
+        return;
+    }
     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopCommonModes);
-    AXObserverAddNotification(observer, app, kAXFocusedUIElementChangedNotification, (__bridge void *)self);
+    AXError status = AXObserverAddNotification(observer, app, kAXFocusedUIElementChangedNotification, (__bridge void *)self);
+    if (status != kAXErrorSuccess && status != kAXErrorNotificationUnsupported) {
+        [self retry];
+        return;
+    }
     [self focus];
 }
 
@@ -296,13 +325,23 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         AXObserverRemoveNotification(observer, field, kAXValueChangedNotification);
         CFRelease(field); field = NULL;
     }
-    if (!app) return;
+    if (!app || !observer) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(attach) object:nil];
     field = (__bridge_retained AXUIElementRef)attribute(app, kAXFocusedUIElementAttribute);
-    if (!field) return;
+    if (!field) { [self retry]; return; }
     AXUIElementSetMessagingTimeout(field, 0.08);
-    if (!editable(field)) return;
-    AXObserverAddNotification(observer, field, kAXSelectedTextChangedNotification, (__bridge void *)self);
-    AXObserverAddNotification(observer, field, kAXValueChangedNotification, (__bridge void *)self);
+    if (!editable(field)) {
+        if (retries < 2) [self retry];
+        return;
+    }
+    AXError selection = AXObserverAddNotification(observer, field, kAXSelectedTextChangedNotification, (__bridge void *)self);
+    AXError value = AXObserverAddNotification(observer, field, kAXValueChangedNotification, (__bridge void *)self);
+    if (selection != kAXErrorSuccess && value != kAXErrorSuccess) {
+        [self retry];
+        return;
+    }
+    if (retries) [self queueRefresh];
+    retries = 0;
 }
 
 - (BOOL)current {

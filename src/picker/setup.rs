@@ -25,7 +25,6 @@ pub(super) enum Step {
 pub(super) fn initial(state: Setup) -> Screen {
     match state {
         Setup::Welcome => Screen::Setup(Welcome),
-        Setup::Input => Screen::Setup(Inline),
         Setup::Finished => Screen::Search,
     }
 }
@@ -71,7 +70,8 @@ impl Picker {
                 return;
             }
         }
-        if self.change(|v| v.setup = Setup::Input) {
+        // macOS can quit the app during the handoff to System Settings.
+        if self.change(|v| v.setup = Setup::Finished) {
             self.check(tx);
             if !mac::trusted() {
                 mac::request();
