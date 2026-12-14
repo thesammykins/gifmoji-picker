@@ -17,7 +17,7 @@ On first launch, try copying and pasting a reaction. Choose **Picker only** to s
 
 For inline completion, choose **Set up inline → Allow access**. In System Settings → Privacy & Security, open **System & App Protection Override** on macOS 27.3 or later. Add Shrug with + and choose the apps where you want suggestions. On macOS 27.0–27.2, turn on Shrug under **Device Control and Data Access**. On earlier versions, use **Accessibility**. Return to Shrug and choose **Check access**. Keep your usual keyboard selected. If you installed Shrug Input from an earlier preview, remove it from Keyboard → Text Input → Edit.
 
-Type `:` at the start of a line or after whitespace. You can change the trigger to `::` in Settings → Keyboard. Drag the inline header to move suggestions for this shortcut. The next one opens at the new cursor. The standalone picker remembers its position while Shrug runs.
+Type `:` at the start of a line, after whitespace or immediately after a reaction you just inserted. You can change the trigger to `::` in Settings → Keyboard. Drag the inline header to move suggestions for this shortcut. The next one opens at the new cursor. The standalone picker remembers its position while Shrug runs.
 
 Shrug checks up to 67 UTF-16 units before the cursor in the focused editable field. It skips secure fields and excluded apps, matches locally and replaces only the shortcut. Emoji, text and inline links leave the clipboard alone. Pasting a GIF uses the clipboard. While suggestions are open, Shrug handles the arrow keys, Return and Escape. Editors that don't expose text ranges, cursor bounds or replacement through macOS Accessibility may need the standalone picker.
 

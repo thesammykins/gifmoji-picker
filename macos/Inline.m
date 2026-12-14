@@ -73,7 +73,7 @@ static BOOL editable(AXUIElementRef field) {
 }
 
 // AX offsets are UTF-16. Never request the full field or copy text to the pasteboard.
-static NSString *shortcode(AXUIElementRef field, NSString *trigger, CFRange *range) {
+static NSString *shortcode(AXUIElementRef field, NSString *trigger, CFRange *range, CFIndex insertedAt, NSString *inserted) {
     CFRange selection;
     if (!unpack(attribute(field, kAXSelectedTextRangeAttribute), kAXValueCFRangeType, &selection) ||
         selection.length || selection.location < (CFIndex)trigger.length) return nil;
@@ -82,8 +82,21 @@ static NSString *shortcode(AXUIElementRef field, NSString *trigger, CFRange *ran
     NSString *prefix = forRange(field, kAXStringForRangeParameterizedAttribute, CFRangeMake(start, length));
     if (![prefix isKindOfClass:NSString.class] || prefix.length != (NSUInteger)length) return nil;
     NSRange gap = [prefix rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet options:NSBackwardsSearch];
-    if (gap.location == NSNotFound && start) return nil;
     NSUInteger offset = gap.location == NSNotFound ? 0 : NSMaxRange(gap);
+    // A second shortcut can directly follow our last insertion. Verify its
+    // position and visible suffix rather than treating every colon as a trigger.
+    if (inserted && insertedAt < selection.location) {
+        CFIndex end = insertedAt + inserted.length;
+        if (end > start && end <= selection.location) {
+            NSUInteger n = MIN(inserted.length, (NSUInteger)(end - start));
+            NSString *suffix = [prefix substringWithRange:NSMakeRange(end - start - n, n)];
+            if ([inserted hasSuffix:suffix])
+                offset = MAX(offset, (NSUInteger)(end - start));
+        }
+        if (insertedAt >= start && [prefix characterAtIndex:insertedAt - start] == NSAttachmentCharacter)
+            offset = MAX(offset, (NSUInteger)(insertedAt - start + 1));
+    }
+    if (!offset && start) return nil;
     NSString *token = [prefix substringFromIndex:offset];
     if (![token hasPrefix:trigger] || token.length > 66) return nil;
     static NSCharacterSet *invalid;
@@ -188,6 +201,8 @@ static id pasteCommand(AXUIElementRef app) {
     NSUInteger gifIndex, generation;
     BOOL loading, needsKey, pasting;
     NSString *token;
+    NSString *inserted;
+    CFIndex insertedAt;
     CFRange replacement;
     NSUInteger selected;
     BOOL refreshQueued;
@@ -206,7 +221,8 @@ static void changed(AXObserverRef source, AXUIElementRef element, CFStringRef na
     (void)source;
     (void)element;
     Suggestions *suggestions = (__bridge Suggestions *)context;
-    if (CFEqual(name, kAXFocusedUIElementChangedNotification)) [suggestions focus];
+    if (CFEqual(name, kAXFocusedUIElementChangedNotification) || CFEqual(name, kAXFocusedWindowChangedNotification) ||
+        CFEqual(name, kAXUIElementDestroyedNotification)) [suggestions focus];
     else [suggestions queueRefresh];
 }
 
@@ -309,6 +325,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 }
 
 - (void)watch {
+    inserted = nil;
     retries = 0;
     [self attach];
 }
@@ -352,25 +369,30 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         [self retry];
         return;
     }
+    AXObserverAddNotification(observer, app, kAXFocusedWindowChangedNotification, (__bridge void *)self);
     [self focus];
 }
 
 - (void)focus {
     [self dismiss];
+    if (!app || !observer) return;
+    AXUIElementRef next = (__bridge_retained AXUIElementRef)attribute(app, kAXFocusedUIElementAttribute);
     if (field) {
+        if (!next || !CFEqual(field, next)) inserted = nil;
+        AXObserverRemoveNotification(observer, field, kAXUIElementDestroyedNotification);
         AXObserverRemoveNotification(observer, field, kAXSelectedTextChangedNotification);
         AXObserverRemoveNotification(observer, field, kAXValueChangedNotification);
         CFRelease(field); field = NULL;
     }
-    if (!app || !observer) return;
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(attach) object:nil];
-    field = (__bridge_retained AXUIElementRef)attribute(app, kAXFocusedUIElementAttribute);
+    field = next;
     if (!field) { [self retry]; return; }
     AXUIElementSetMessagingTimeout(field, 0.08);
     if (!editable(field)) {
         if (retries < 2) [self retry];
         return;
     }
+    AXObserverAddNotification(observer, field, kAXUIElementDestroyedNotification, (__bridge void *)self);
     AXError selection = AXObserverAddNotification(observer, field, kAXSelectedTextChangedNotification, (__bridge void *)self);
     AXError value = AXObserverAddNotification(observer, field, kAXValueChangedNotification, (__bridge void *)self);
     if (selection != kAXErrorSuccess && value != kAXErrorSuccess) {
@@ -420,7 +442,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 
 - (void)refresh {
     CFRange range;
-    NSString *next = [self current] ? shortcode(field, self.trigger, &range) : nil;
+    NSString *next = [self current] ? shortcode(field, self.trigger, &range, insertedAt, inserted) : nil;
     if (!next) { [self dismiss]; return; }
     BOOL fresh = !token || replacement.location != range.location;
     if (!fresh && [next isEqual:token]) return;
@@ -480,7 +502,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 
 - (BOOL)validSelection {
     CFRange range;
-    return [self current] && [token isEqual:shortcode(field, self.trigger, &range)] && range.location == replacement.location;
+    return [self current] && [token isEqual:shortcode(field, self.trigger, &range, insertedAt, inserted)] && range.location == replacement.location;
 }
 
 - (void)searchGIFs {
@@ -507,6 +529,19 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     });
 }
 
+- (void)didInsert:(NSString *)value {
+    inserted = value;
+    insertedAt = replacement.location;
+    // Some editors rebuild the input during paste without a focus change.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self->inserted && self->observer && ![self current]) {
+            [self focus];
+            [self queueRefresh];
+        }
+    });
+    shrug_inserted();
+}
+
 - (BOOL)replace:(NSString *)value gif:(NSData *)gif {
     id paste = gif.length ? pasteCommand(app) : nil;
     if (gif.length && ![self validSelection]) { [self dismiss]; return NO; }
@@ -517,13 +552,13 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         AXError result = AXUIElementPerformAction((__bridge AXUIElementRef)paste, kAXPressAction);
         // A timeout doesn't tell us whether the app already pasted.
         if (result == kAXErrorCannotComplete) return YES;
-        if (result == kAXErrorSuccess) { shrug_inserted(); return YES; }
+        if (result == kAXErrorSuccess) { [self didInsert:value]; return YES; }
     }
     if (AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute, (__bridge CFStringRef)(settings ? @"" : value)) != kAXErrorSuccess) {
         AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute, (__bridge CFTypeRef)rangeValue(CFRangeMake(replacement.location + replacement.length, 0)));
         return NO;
     }
-    if (settings) shrug_show_settings(false); else shrug_inserted();
+    if (settings) shrug_show_settings(false); else [self didInsert:value];
     return YES;
 }
 
