@@ -41,6 +41,21 @@ pub enum Gender {
     Male,
 }
 
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum GifPosition {
+    AfterBestMatch,
+    Last,
+}
+
+impl GifPosition {
+    pub fn index(self, matches: usize) -> usize {
+        match self {
+            Self::AfterBestMatch => matches.min(1),
+            Self::Last => matches,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
@@ -51,6 +66,7 @@ pub struct Settings {
     pub excluded_apps: Vec<String>,
     pub hotkey: String,
     pub trigger: String,
+    pub gif_position: GifPosition,
     pub gender: Gender,
     pub skin_tone: usize,
     pub shortcuts: BTreeMap<String, String>,
@@ -74,6 +90,7 @@ impl Default for Settings {
             hotkey: "ctrl+shift+space".into(),
             excluded_apps: vec!["Discord".into(), "Slack".into()],
             trigger: ":".into(),
+            gif_position: GifPosition::AfterBestMatch,
             gender: Gender::Neutral,
             skin_tone: 0,
             shortcuts: BTreeMap::new(),

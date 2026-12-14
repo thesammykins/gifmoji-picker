@@ -83,6 +83,26 @@ impl Picker {
     fn gifs(&self) -> Option<&str> {
         self.term().strip_prefix("gif ").map(str::trim)
     }
+    fn gif_action(&self) -> Option<usize> {
+        #[cfg(target_os = "macos")]
+        if self.guide.practice {
+            return None;
+        }
+        if self.gifs().is_some() || self.term().trim().is_empty() || self.settings_result() {
+            return None;
+        }
+        Some(self.settings.gif_position.index(self.rows.len()))
+    }
+    fn result_index(&self, index: usize) -> Option<usize> {
+        match self.gif_action() {
+            Some(pos) if index == pos => None,
+            Some(pos) if index > pos => Some(index - 1),
+            _ => Some(index),
+        }
+    }
+    fn count(&self) -> usize {
+        self.results().len() + usize::from(self.gif_action().is_some())
+    }
     fn refresh(&mut self) {
         self.pending = None;
         self.selected = 0;
@@ -112,18 +132,31 @@ impl Picker {
                 );
             }
         }
-        self.message = if self.results().is_empty() {
-            "No matches"
-        } else {
-            ""
-        };
+        self.message = if self.count() == 0 { "No matches" } else { "" };
+    }
+    fn start_gifs(&mut self, tx: &mut Tx) {
+        tx.instant();
+        let prefix = &self.query.text[..self.query.text.len() - self.term().len()];
+        self.query = TextEdit::new(&format!("{prefix}gif {}", self.term()));
+        self.refresh();
+        tx.focus("query", false);
+        self.search_gifs();
     }
     fn submit(&mut self, tx: &mut Tx) {
         if self.selected == 0 && self.settings_result() {
             self.preferences(tx);
             return;
         }
-        if let Some(item) = self.results().get(self.selected) {
+        let Some(index) = self.result_index(self.selected) else {
+            return self.start_gifs(tx);
+        };
+        if self.gifs().is_some() && matches!(self.message, klipy::MISSING | klipy::REJECTED) {
+            self.preferences(tx);
+            self.screen = Screen::Klipy;
+            tx.focus("field", false);
+            return;
+        }
+        if let Some(item) = self.results().get(index) {
             #[cfg(target_os = "macos")]
             let copied = item.value.clone();
             tx.copy_then(item.value.clone(), move |s: &mut Self, result, _tx| {
@@ -139,7 +172,12 @@ impl Picker {
                     s.message = "Couldn’t copy selection"
                 }
             });
-        } else if self.pending.is_none()
+        } else {
+            self.search_gifs();
+        }
+    }
+    fn search_gifs(&mut self) {
+        if self.pending.is_none()
             && let Some(query) = self.gifs().filter(|q| !q.is_empty()).map(str::to_owned)
         {
             let (sender, receiver) = mpsc::channel();
@@ -191,10 +229,15 @@ impl Picker {
             self.back(tx);
             return true;
         }
-        let n = self.results().len();
+        let n = self.count();
         match event.key {
             Key::Down if n > 0 => self.selected = (self.selected + 1) % n,
             Key::Up if n > 0 => self.selected = (self.selected + n - 1) % n,
+            Key::Escape if self.gifs().is_some() => {
+                self.query = TextEdit::new(&self.query.text.replacen("gif ", "", 1));
+                self.refresh();
+                self.selected = self.gif_action().unwrap_or(0);
+            }
             Key::Escape => self.handle.hide(),
             Key::Enter => self.submit(tx),
             _ => return false,
@@ -465,19 +508,19 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                     .on_press(Picker::preferences),
             ),
     );
-    for (i, item) in s
-        .results()
-        .iter()
-        .enumerate()
-        .skip(s.selected / PAGE * PAGE)
-        .take(PAGE)
-    {
+    let start = (s.selected / PAGE * PAGE).min(s.count().saturating_sub(PAGE));
+    for i in (start..s.count()).take(PAGE) {
+        let item = s.result_index(i).map(|index| &s.results()[index]);
+        let label = match item {
+            Some(item) => item.name.clone(),
+            None => format!("Search KLIPY for “{}”", s.term()),
+        };
         let active = i == s.selected;
         let fg = if active { Color::WHITE } else { t.text };
         let mut line = row()
             .key(format!("item-{i}"))
             .role("button")
-            .label(&item.name)
+            .label(&label)
             .h(44.)
             .w_full()
             .center_y()
@@ -493,6 +536,16 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                 s.selected = i;
                 s.submit(tx)
             });
+        let Some(item) = item else {
+            line = line
+                .child(text(label).font(type_::BODY).truncate_fade().color(fg))
+                .child(spacer());
+            if active {
+                line = line.child(text("↵").color(fg));
+            }
+            panel = panel.child(line);
+            continue;
+        };
         let gif = s.gifs().is_some();
         let command = i == 0 && s.settings_result();
         let emoji = command || emojis::get(&item.value).is_some();
@@ -536,7 +589,7 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
     if s.guide.practice {
         return panel.child(setup::practice_bar(tok::accent(0, dark)));
     }
-    if s.gifs().is_none() {
+    if s.term().is_empty() {
         panel = panel.child(
             row()
                 .key("gif")
@@ -544,25 +597,26 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                 .h(32.)
                 .center_y()
                 .px(10.)
-                .child(
-                    text(if s.term().is_empty() {
-                        "Search KLIPY".into()
-                    } else {
-                        format!("Search KLIPY for “{}”", s.term())
-                    })
-                    .truncate_fade()
-                    .color(t.text_secondary),
-                )
-                .on_press(|s: &mut Picker, tx: &mut Tx| {
-                    tx.instant();
-                    s.query = TextEdit::new(&format!("{}gif {}", s.settings.trigger, s.term()));
-                    s.refresh();
-                    tx.focus("query", true);
-                    s.submit(tx)
-                }),
+                .child(text("Search KLIPY").truncate_fade().color(t.text_secondary))
+                .on_press(Picker::start_gifs),
         );
     }
-    if !s.message.is_empty() {
+    if matches!(s.message, klipy::MISSING | klipy::REJECTED) {
+        panel = panel.child(
+            row()
+                .key("add-key")
+                .role("button")
+                .h(40.)
+                .px(10.)
+                .center_y()
+                .child(
+                    text(s.message)
+                        .font(type_::BODY)
+                        .color(tok::accent(0, dark)),
+                )
+                .on_press(Picker::submit),
+        );
+    } else if !s.message.is_empty() {
         panel = panel.child(
             row()
                 .h(28.)

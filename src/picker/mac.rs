@@ -1,12 +1,21 @@
 use super::*;
 use std::{
     cell::RefCell,
-    ffi::{CStr, CString, c_char},
+    ffi::{CStr, CString, c_char, c_void},
 };
 
 unsafe extern "C" {
     fn configure_inline(enabled: bool, trigger: *const c_char, theme: i32);
     fn inline_trusted() -> bool;
+    fn permission_pane() -> *const c_char;
+    fn can_try_textedit() -> bool;
+    fn append_gif(
+        context: *mut c_void,
+        url: *const c_char,
+        title: *const c_char,
+        data: *const u8,
+        len: usize,
+    );
     fn request_access();
     fn dismiss_inline();
 }
@@ -50,6 +59,14 @@ pub(super) fn configure(s: &Picker) {
 pub(super) fn trusted() -> bool {
     unsafe { inline_trusted() }
 }
+pub(super) fn pane() -> &'static str {
+    unsafe { CStr::from_ptr(permission_pane()) }
+        .to_str()
+        .unwrap()
+}
+pub(super) fn textedit() -> bool {
+    unsafe { can_try_textedit() }
+}
 pub(super) fn request() {
     unsafe { request_access() }
 }
@@ -68,7 +85,7 @@ unsafe extern "C" fn shrug_permits(app: *const c_char, bundle: *const c_char) ->
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn shrug_matches(term: *const c_char) -> *const c_char {
+unsafe extern "C" fn shrug_matches(term: *const c_char, action: *mut usize) -> *const c_char {
     let term = unsafe { CStr::from_ptr(term) }.to_string_lossy();
     INPUT.with_borrow_mut(|slot| {
         let Some(input) = slot else {
@@ -80,17 +97,61 @@ unsafe extern "C" fn shrug_matches(term: *const c_char) -> *const c_char {
             .into_iter()
             .map(|r| [r.value, r.name])
             .collect();
+        if !term.is_empty() && !term.eq_ignore_ascii_case("settings") {
+            unsafe { *action = input.settings.gif_position.index(rows.len()) };
+        }
         input.result = CString::new(serde_json::to_vec(&rows).unwrap()).unwrap();
         input.result.as_ptr()
     })
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn shrug_show_settings() {
+unsafe extern "C" fn shrug_gifs(term: *const c_char, context: *mut c_void) -> bool {
+    let term = unsafe { CStr::from_ptr(term) }.to_string_lossy();
+    let rows = match klipy::search(&term) {
+        Ok(rows) if !rows.is_empty() => rows,
+        result => {
+            let message = result.err().unwrap_or("No GIFs found");
+            let title = CString::new(message).unwrap();
+            unsafe {
+                append_gif(
+                    context,
+                    std::ptr::null(),
+                    title.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                )
+            };
+            return matches!(message, klipy::MISSING | klipy::REJECTED);
+        }
+    };
+    for (item, preview) in rows {
+        let url = CString::new(item.value).unwrap();
+        let title = CString::new(item.name.replace('\0', "")).unwrap();
+        let data = preview.as_deref().unwrap_or_default();
+        unsafe {
+            append_gif(
+                context,
+                url.as_ptr(),
+                title.as_ptr(),
+                data.as_ptr(),
+                data.len(),
+            )
+        };
+    }
+    false
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn shrug_show_settings(klipy: bool) {
     INPUT.with_borrow(|slot| {
         if let Some(i) = slot {
-            i.handle.update(|s, tx| {
+            i.handle.update(move |s, tx| {
                 s.preferences(tx);
+                if klipy {
+                    s.screen = Screen::Klipy;
+                    tx.focus("field", false);
+                }
                 s.handle.open()
             })
         }

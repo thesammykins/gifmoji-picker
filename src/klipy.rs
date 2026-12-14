@@ -3,6 +3,8 @@ use std::time::Duration;
 use url::Url;
 
 pub type Results = Result<Vec<(Reaction, Option<Vec<u8>>)>, &'static str>;
+pub const MISSING: &str = "No KLIPY key. Return to add one.";
+pub const REJECTED: &str = "Key rejected. Return to change it.";
 
 fn media(value: &serde_json::Value) -> Option<Url> {
     let url = Url::parse(value.as_str()?).ok()?;
@@ -48,7 +50,7 @@ pub fn search(query: &str) -> Results {
         _ => entry()
             .and_then(|e| e.get_password())
             .map_err(|e| match e {
-                keyring::Error::NoEntry => "Run shrug --set-klipy-key to search GIFs",
+                keyring::Error::NoEntry => MISSING,
                 _ => "Key store unavailable. Set KLIPY_API_KEY.",
             })?,
     };
@@ -72,7 +74,7 @@ pub fn search(query: &str) -> Results {
         .call()
         .and_then(|mut r| r.body_mut().with_config().limit(1_000_000).read_to_vec())
         .map_err(|e| match e {
-            ureq::Error::StatusCode(401 | 403 | 404) => "KLIPY rejected this key",
+            ureq::Error::StatusCode(401 | 403 | 404) => REJECTED,
             ureq::Error::StatusCode(429) => "KLIPY request limit reached",
             _ => "Couldn’t reach KLIPY. Press Enter to retry.",
         })?;
@@ -88,17 +90,7 @@ pub fn search(query: &str) -> Results {
         let Some(link) = gif("hd").or_else(|| gif("md")).or_else(|| gif("sm")) else {
             continue;
         };
-        let preview = gif("xs").or_else(|| gif("sm")).and_then(|url| {
-            agent
-                .get(url.as_str())
-                .call()
-                .ok()?
-                .body_mut()
-                .with_config()
-                .limit(2_000_000)
-                .read_to_vec()
-                .ok()
-        });
+        let preview = gif("xs").or_else(|| gif("sm"));
         rows.push((
             Reaction {
                 name: item["title"].as_str().unwrap_or(query).into(),
@@ -110,5 +102,29 @@ pub fn search(query: &str) -> Results {
     if rows.is_empty() && !data.is_empty() {
         return Err("No supported GIFs in response");
     }
-    Ok(rows)
+    // Fetch the bounded set in parallel, preserving KLIPY's ranking.
+    Ok(std::thread::scope(|scope| {
+        let mut jobs = vec![];
+        for (row, preview) in rows {
+            let agent = agent.clone();
+            let job = scope.spawn(move || {
+                agent
+                    .get(preview?.as_str())
+                    .config()
+                    .timeout_global(Some(Duration::from_secs(2)))
+                    .build()
+                    .call()
+                    .ok()?
+                    .body_mut()
+                    .with_config()
+                    .limit(2_000_000)
+                    .read_to_vec()
+                    .ok()
+            });
+            jobs.push((row, job));
+        }
+        jobs.into_iter()
+            .map(|(row, job)| (row, job.join().unwrap()))
+            .collect()
+    }))
 }

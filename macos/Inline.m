@@ -1,13 +1,38 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <dlfcn.h>
 
 extern bool shrug_permits(const char *, const char *);
-extern const char *shrug_matches(const char *);
-extern void shrug_show_settings(void);
+extern const char *shrug_matches(const char *, size_t *);
+extern bool shrug_gifs(const char *, void *);
+extern void shrug_show_settings(bool);
 extern void shrug_inserted(void);
 
 bool inline_trusted(void) { return AXIsProcessTrusted(); }
+
+static BOOL scopedAccess(void) {
+    return [NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){27, 3, 0}];
+}
+
+const char *permission_pane(void) {
+    if (scopedAccess()) return "System & App Protection Override";
+    if (@available(macOS 27, *)) return "Device Control and Data Access";
+    return "Accessibility";
+}
+
+static BOOL permitted(NSString *bundle) {
+    if (scopedAccess()) {
+        // The target key was added after the 27.2 SDK.
+        CFStringRef *key = dlsym(RTLD_DEFAULT, "kAXTrustedCheckOptionTargetBundleIdentifier");
+        if (!key || !*key || !bundle.length) return NO;
+        NSDictionary *options = @{(__bridge NSString *)*key: bundle};
+        return AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)options);
+    }
+    return inline_trusted();
+}
+
+bool can_try_textedit(void) { return permitted(@"com.apple.TextEdit"); }
 
 void request_access(void) {
     NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
@@ -109,6 +134,12 @@ static NSPoint originForCaret(CGRect bounds, NSSize size) {
 }
 @end
 
+// The worker owns the array until it hands it back to the main queue.
+void append_gif(void *context, const char *url, const char *title, const void *data, size_t length) {
+    NSMutableArray *items = (__bridge NSMutableArray *)context;
+    [items addObject:@[url ? @(url) : @"", @(title), [NSData dataWithBytes:data length:length]]];
+}
+
 @interface Suggestions : NSObject {
     AXObserverRef observer;
     AXUIElementRef app, field;
@@ -117,7 +148,9 @@ static NSPoint originForCaret(CGRect bounds, NSSize size) {
     NSPanel *panel;
     Header *header;
     NSArray<MatchButton *> *buttons;
-    NSArray<NSArray<NSString *> *> *rows;
+    NSArray<NSArray *> *rows, *localRows;
+    NSUInteger gifIndex, generation;
+    BOOL loading, needsKey;
     NSString *token;
     CFRange replacement;
     NSUInteger selected;
@@ -192,10 +225,12 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     gear.autoresizingMask = NSViewMinYMargin;
     [content addSubview:gear];
     NSMutableArray *items = [NSMutableArray array];
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 5; i++) {
         MatchButton *button = [MatchButton buttonWithTitle:@"" target:self action:@selector(choose:)];
         button.tag = i;
         button.frame = NSMakeRect(6, 134 - i * 42, 272, 40);
+        button.imagePosition = NSImageLeft;
+        button.imageScaling = NSImageScaleProportionallyDown;
         button.autoresizingMask = NSViewMinYMargin;
         button.bordered = NO;
         button.alignment = NSTextAlignmentLeft;
@@ -224,13 +259,15 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     // A nonactivating launcher can return focus without an app switch.
     dispatch_async(dispatch_get_main_queue(), ^{ [self watch]; });
 }
-- (void)settings:(id)sender { [self dismiss]; shrug_show_settings(); }
+- (void)settings:(id)sender { [self dismiss]; shrug_show_settings(false); }
 - (void)dismiss {
     if (navigation && CGEventTapIsEnabled(navigation)) CGEventTapEnable(navigation, false);
     if (panel.visible) [panel orderOut:nil];
     token = nil;
     header.stringValue = @"";
     rows = nil;
+    localRows = nil;
+    generation++;
 }
 
 - (void)watch {
@@ -242,7 +279,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     if (field) { CFRelease(field); field = NULL; }
     if (app) { CFRelease(app); app = NULL; }
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-    if (!self.enabled || !inline_trusted() || !front || !shrug_permits(front.localizedName.UTF8String ?: "", front.bundleIdentifier.UTF8String ?: "")) return;
+    if (!self.enabled || !front || !shrug_permits(front.localizedName.UTF8String ?: "", front.bundleIdentifier.UTF8String ?: "") || !permitted(front.bundleIdentifier)) return;
     pid = front.processIdentifier;
     if (AXObserverCreate(pid, changed, &observer) != kAXErrorSuccess) return;
     app = AXUIElementCreateApplication(pid);
@@ -269,7 +306,9 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 }
 
 - (BOOL)current {
-    if (!field || NSApp.keyWindow || IsSecureEventInputEnabled() || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return NO;
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if (!field || NSApp.keyWindow || IsSecureEventInputEnabled() || front.processIdentifier != pid) return NO;
+    if (scopedAccess() && !permitted(front.bundleIdentifier)) return NO;
     id focused = attribute(app, kAXFocusedUIElementAttribute);
     return focused && CFEqual(field, (__bridge CFTypeRef)focused) && editable(field);
 }
@@ -288,7 +327,8 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         button.layer.backgroundColor = (i == selected ? NSColor.systemBlueColor : NSColor.clearColor).CGColor;
         button.contentTintColor = i == selected ? NSColor.whiteColor : NSColor.labelColor;
         button.font = [NSFont systemFontOfSize:15];
-        button.title = [NSString stringWithFormat:@"   %@   %@%@", rows[i][0], self.trigger, rows[i][1]];
+        if (localRows || i == gifIndex) button.title = [@"   " stringByAppendingString:rows[i][1]];
+        else button.title = [NSString stringWithFormat:@"   %@   %@%@", rows[i][0], self.trigger, rows[i][1]];
     }
 }
 
@@ -309,10 +349,23 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     BOOL fresh = !token || replacement.location != range.location;
     if (!fresh && [next isEqual:token]) return;
     NSString *term = [next substringFromIndex:self.trigger.length];
-    const char *json = shrug_matches(term.UTF8String);
-    rows = json ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:strlen(json)] options:0 error:NULL] : nil;
+    generation++;
+    localRows = nil;
+    gifIndex = NSNotFound;
+    const char *json = shrug_matches(term.UTF8String, &gifIndex);
+    NSMutableArray *matches = json ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:strlen(json)] options:NSJSONReadingMutableContainers error:NULL] : nil;
+    if (gifIndex != NSNotFound) [matches insertObject:@[@"", [NSString stringWithFormat:@"Search KLIPY for “%@”", term]] atIndex:gifIndex];
+    rows = matches;
     if ([term.lowercaseString isEqual:@"settings"]) rows = @[@[@"⚙︎", @"settings"]];
     if (!rows.count) { [self dismiss]; return; }
+    token = next;
+    replacement = range;
+    selected = 0;
+    [self present:fresh];
+}
+
+- (void)present:(BOOL)fresh {
+    CFRange range = replacement;
     NSSize size = NSMakeSize(284, 48 + 42 * rows.count);
     NSPoint origin = NSMakePoint(NSMinX(panel.frame), NSMaxY(panel.frame) - size.height);
     if (fresh) {
@@ -324,10 +377,16 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         }
         origin = originForCaret(bounds, size);
     }
-    token = next;
-    replacement = range;
-    selected = 0;
-    header.stringValue = token.length > 19 ? [[token substringToIndex:18] stringByAppendingString:@"…"] : token;
+    header.stringValue = localRows ? @"Powered by KLIPY" : token;
+    for (MatchButton *button in buttons) {
+        button.image = nil;
+        if (localRows && button.tag < (NSInteger)rows.count && rows[button.tag].count == 3) {
+            NSData *data = rows[button.tag][2];
+            if (data.length) button.image = [[NSImage alloc] initWithData:data];
+        }
+    }
+    NSRect screen = (panel.screen ?: NSScreen.mainScreen).visibleFrame;
+    if (!fresh) origin.y = MAX(origin.y, NSMinY(screen));
     [panel setFrame:(NSRect){origin, size} display:NO];
     [self highlight];
     if (!panel.visible) [panel orderFrontRegardless];
@@ -347,8 +406,37 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     return [self current] && [token isEqual:shortcode(field, self.trigger, &range)] && range.location == replacement.location;
 }
 
+- (void)searchGIFs {
+    if (loading && localRows) return;
+    if (!localRows) localRows = rows;
+    loading = YES;
+    needsKey = NO;
+    selected = 0;
+    rows = @[@[@"", @"Searching KLIPY…"]];
+    [self present:NO];
+    NSString *query = [token substringFromIndex:self.trigger.length];
+    NSUInteger request = ++generation;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray *items = [NSMutableArray array];
+        bool key = shrug_gifs(query.UTF8String, (__bridge void *)items);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (request != self->generation) return;
+            if (![self validSelection]) { [self dismiss]; return; }
+            self->loading = NO;
+            self->needsKey = key;
+            self->rows = items;
+            [self present:NO];
+        });
+    });
+}
+
 - (BOOL)insert {
     if (![self validSelection]) { [self dismiss]; return NO; }
+    if (localRows && needsKey) { [self dismiss]; shrug_show_settings(true); return YES; }
+    if (localRows ? ![rows[selected][0] length] : selected == gifIndex) {
+        [self searchGIFs];
+        return YES;
+    }
     NSString *value = rows[selected][0];
     BOOL settings = [[token substringFromIndex:self.trigger.length].lowercaseString isEqual:@"settings"];
     [self dismiss];
@@ -357,7 +445,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute, (__bridge CFTypeRef)rangeValue(CFRangeMake(replacement.location + replacement.length, 0)));
         return NO;
     }
-    if (settings) shrug_show_settings(); else shrug_inserted();
+    if (settings) shrug_show_settings(false); else shrug_inserted();
     return YES;
 }
 
@@ -367,7 +455,13 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     if (key == kVK_Return || key == kVK_ANSI_KeypadEnter) return [self insert];
     if (key != kVK_Escape && key != kVK_UpArrow && key != kVK_DownArrow) return NO;
     if (![self validSelection]) { [self dismiss]; return NO; }
-    if (key == kVK_Escape) [self dismiss];
+    if (key == kVK_Escape && localRows) {
+        generation++;
+        rows = localRows;
+        localRows = nil;
+        selected = gifIndex;
+        [self present:NO];
+    } else if (key == kVK_Escape) [self dismiss];
     else {
         selected = (selected + rows.count + (key == kVK_DownArrow ? 1 : -1)) % rows.count;
         [self highlight];

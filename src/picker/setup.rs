@@ -138,7 +138,7 @@ pub(super) fn view(s: &Picker, step: Step, t: &tok::Theme, accent: Color) -> El 
         Paste => "Paste it here",
         Pasted => "That’s it.",
         Inline => "Inline suggestions",
-        Blocked => "Allow Accessibility",
+        Blocked => "Allow inline suggestions",
         Trial => "Try inline completion",
         Inserted => "Inline completion works",
         Defaults => "Make it yours",
@@ -226,15 +226,29 @@ pub(super) fn view(s: &Picker, step: Step, t: &tok::Theme, accent: Color) -> El 
             primary(if mac::trusted() {
                 "Try it"
             } else {
-                "Allow Accessibility"
+                "Allow access"
             })
             .on_press(Picker::allow)
         }
         Blocked => {
+            let pane = mac::pane();
+            let instruction = if pane == "System & App Protection Override" {
+                "Add Shrug with +, then choose the apps where you want suggestions."
+            } else {
+                "Turn on Shrug, then return here to check access."
+            };
             panel = panel
-                .child(body("In System Settings → Privacy & Security → Accessibility, turn on Shrug. Then come back here to check access."))
+                .child(body(&format!(
+                    "In Privacy & Security, open {pane}. {instruction}"
+                )))
                 .child(link("Open System Settings").on_press(Picker::allow));
             primary("Check access").on_press(Picker::check)
+        }
+        Trial if !mac::textedit() => {
+            panel = panel.child(body(&format!("In an app you allowed, type {}shrug and choose a reaction. Shrug will come back after you insert it.", s.settings.trigger)))
+                .child(link("Open System Settings").on_press(|_: &mut Picker| mac::request()));
+            left = link("Skip").on_press(go(Defaults));
+            primary("Try it").on_press(|s: &mut Picker| s.handle.hide())
         }
         Trial => {
             panel = panel.child(body(&format!(

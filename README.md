@@ -15,7 +15,7 @@ With stable Rust and Xcode Command Line Tools installed, run `./macos/package.sh
 
 On first launch, try copying and pasting a reaction. Choose **Picker only** to stop there. You can repeat the walkthrough from Settings → Run setup.
 
-For inline completion, choose **Set up inline → Allow Accessibility**. Turn on Shrug in System Settings → Privacy & Security → Accessibility, then return to Shrug and choose **Check access**. Keep your usual keyboard selected. If you installed Shrug Input from an earlier preview, remove it from Keyboard → Text Input → Edit.
+For inline completion, choose **Set up inline → Allow access**. In System Settings → Privacy & Security, open **System & App Protection Override** on macOS 27.3 or later. Add Shrug with + and choose the apps where you want suggestions. On macOS 27.0–27.2, turn on Shrug under **Device Control and Data Access**. On earlier versions, use **Accessibility**. Return to Shrug and choose **Check access**. Keep your usual keyboard selected. If you installed Shrug Input from an earlier preview, remove it from Keyboard → Text Input → Edit.
 
 Type `:` at the start of a line or after whitespace. You can change the trigger to `::` in Settings → Keyboard. Drag the inline header to move suggestions for this shortcut. The next one opens at the new cursor. The standalone picker remembers its position while Shrug runs.
 
@@ -50,4 +50,6 @@ Restart IBus or sign out and back in. Select **Shrug** as your input source and 
 
 Get a [KLIPY API key](https://partner.klipy.com/api-keys) and run `cargo run --locked -- --set-klipy-key`. The prompt hides your input and saves the key in the OS credential store. On Linux this needs an unlocked Secret Service provider. Use `--remove-klipy-key` to delete it. A non-empty `KLIPY_API_KEY` environment variable takes precedence.
 
-In the picker, type `:gif wave` and press Enter, or select **Search KLIPY** beneath a local search. Choose a GIF to copy its URL. Only explicit GIF searches contact KLIPY. Local emoji, text faces, symbols and shortcuts work offline.
+In the picker or inline on macOS, type `:wave`, press ↓ to select **Search KLIPY**, then press Return. Choose a GIF to copy its URL in the picker or insert it inline. Esc returns to local results. You can also type `:gif wave` in the standalone picker. Only explicit GIF searches contact KLIPY.
+
+In **Settings → KLIPY**, save your key and choose **After best match** (default) or **Last**. With Last, press ↑ from the first result to jump to GIF search. If nothing matches locally, GIF search is the only result. Linux IBus suggestions remain local.

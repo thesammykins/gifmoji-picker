@@ -1,5 +1,5 @@
 use super::*;
-use crate::settings::{Gender, Theme};
+use crate::settings::{Gender, GifPosition, Theme};
 use rune::LoginItemStatus;
 
 const HANDS: [&str; 6] = ["👋", "👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿"];
@@ -195,6 +195,25 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
             .grow(1.)
             .on_edit(|s: &mut Picker| &mut s.field)
     };
+    let choice = |label: &str, selected: bool, size| {
+        row()
+            .key(label.to_owned())
+            .role("button")
+            .label(label)
+            .focusable(true)
+            .grow(1.)
+            .h(36.)
+            .radius(7.)
+            .center_y()
+            .fill(if selected { accent } else { Color::TRANSPARENT })
+            .child(spacer())
+            .child(
+                text(label)
+                    .font(rune::TextStyle::new(size, 500.))
+                    .color(if selected { Color::WHITE } else { accent }),
+            )
+            .child(spacer())
+    };
     let title = match s.screen {
         Screen::Settings => "Settings",
         Screen::Keyboard => "Keyboard",
@@ -307,25 +326,6 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                 );
         }
         Screen::EmojiDefaults => {
-            let choice = |label: &str, selected: bool, size| {
-                row()
-                    .key(label.to_owned())
-                    .role("button")
-                    .label(label)
-                    .focusable(true)
-                    .grow(1.)
-                    .h(36.)
-                    .radius(7.)
-                    .center_y()
-                    .fill(if selected { accent } else { Color::TRANSPARENT })
-                    .child(spacer())
-                    .child(
-                        text(label)
-                            .font(rune::TextStyle::new(size, 500.))
-                            .color(if selected { Color::WHITE } else { accent }),
-                    )
-                    .child(spacer())
-            };
             let mut genders = row().gap(4.).h(40.);
             for (label, gender) in [
                 ("Neutral", Gender::Neutral),
@@ -471,7 +471,28 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
             }
         }
         Screen::Klipy => {
+            let mut positions = row().gap(4.).h(40.);
+            for (label, position) in [
+                ("After best match", GifPosition::AfterBestMatch),
+                ("Last", GifPosition::Last),
+            ] {
+                positions = positions.child(
+                    choice(label, s.settings.gif_position == position, 14.).on_press(
+                        move |s: &mut Picker| {
+                            s.change(|v| v.gif_position = position);
+                        },
+                    ),
+                );
+            }
             body = body
+                .child(
+                    row()
+                        .h(34.)
+                        .px(8.)
+                        .center_y()
+                        .child(text("Search GIFs").font(type_::BODY).color(t.text)),
+                )
+                .child(positions)
                 .child(
                     row()
                         .h(42.)
