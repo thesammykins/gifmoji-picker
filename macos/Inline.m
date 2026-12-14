@@ -51,10 +51,15 @@ static id rangeValue(CFRange range) {
     return CFBridgingRelease(AXValueCreate(kAXValueCFRangeType, &range));
 }
 
-static id forRange(AXUIElementRef field, CFStringRef key, CFRange range) {
+static id parameterized(AXUIElementRef field, CFStringRef key, id parameter) {
+    if (!parameter) return nil;
     CFTypeRef value = NULL;
-    AXUIElementCopyParameterizedAttributeValue(field, key, (__bridge CFTypeRef)rangeValue(range), &value);
+    AXUIElementCopyParameterizedAttributeValue(field, key, (__bridge CFTypeRef)parameter, &value);
     return CFBridgingRelease(value);
+}
+
+static id forRange(AXUIElementRef field, CFStringRef key, CFRange range) {
+    return parameterized(field, key, rangeValue(range));
 }
 
 static BOOL unpack(id value, AXValueType type, void *out) {
@@ -199,7 +204,7 @@ static id pasteCommand(AXUIElementRef app) {
     NSArray<MatchButton *> *buttons;
     NSArray<NSArray *> *rows, *localRows;
     NSUInteger gifIndex, generation;
-    BOOL loading, needsKey, pasting;
+    BOOL loading, needsKey, pasting, chromium;
     NSString *token;
     NSString *inserted;
     CFIndex insertedAt;
@@ -359,6 +364,12 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         [self retry];
         return;
     }
+    // Chromium forks ship the same resources under differently named frameworks.
+    NSString *framework = [front.executableURL.lastPathComponent stringByAppendingString:@" Framework.framework/Resources/chrome_100_percent.pak"];
+    NSURL *frameworks = [front.bundleURL URLByAppendingPathComponent:@"Contents/Frameworks"];
+    chromium = framework && [[frameworks URLByAppendingPathComponent:framework] checkResourceIsReachableAndReturnError:nil];
+    if (chromium && !retries)
+        AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
     if (AXObserverCreate(pid, changed, &observer) != kAXErrorSuccess) {
         [self retry];
         return;
@@ -389,7 +400,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     if (!field) { [self retry]; return; }
     AXUIElementSetMessagingTimeout(field, 0.08);
     if (!editable(field)) {
-        if (retries < 2) [self retry];
+        if (retries < (chromium ? 6 : 2)) [self retry];
         return;
     }
     AXObserverAddNotification(observer, field, kAXUIElementDestroyedNotification, (__bridge void *)self);
@@ -472,7 +483,12 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         id rect = forRange(field, kAXBoundsForRangeParameterizedAttribute, CFRangeMake(range.location, 1));
         if (!unpack(rect, kAXValueCGRectType, &bounds) || bounds.size.height <= 0) {
             rect = forRange(field, kAXBoundsForRangeParameterizedAttribute, CFRangeMake(range.location + range.length, 0));
-            if (!unpack(rect, kAXValueCGRectType, &bounds) || bounds.size.height <= 0) { [self dismiss]; return; }
+            if (!unpack(rect, kAXValueCGRectType, &bounds) || bounds.size.height <= 0) {
+                // Rich web editors can return empty rectangles for every numeric range.
+                id markers = attribute(field, CFSTR("AXSelectedTextMarkerRange"));
+                rect = parameterized(field, CFSTR("AXBoundsForTextMarkerRange"), markers);
+                if (!unpack(rect, kAXValueCGRectType, &bounds) || bounds.size.height <= 0) { [self dismiss]; return; }
+            }
         }
         origin = originForCaret(bounds, size);
     }
@@ -542,18 +558,56 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     shrug_inserted();
 }
 
+- (BOOL)pasteGIF:(NSData *)gif url:(NSString *)value command:(id)paste {
+    if (!paste || !writeGIF(value, gif)) return NO;
+    AXError result = AXUIElementPerformAction((__bridge AXUIElementRef)paste, kAXPressAction);
+    if (result == kAXErrorSuccess) [self didInsert:value];
+    // Don't insert a second copy when a timeout leaves the outcome unknown.
+    return result == kAXErrorSuccess || result == kAXErrorCannotComplete;
+}
+
+// Chromium acknowledges AXSelectedText writes without changing the DOM. Wait
+// for the renderer to confirm the exact selection before committing Unicode.
+- (void)commitWebText:(NSString *)value shortcut:(NSString *)shortcut paste:(id)paste gif:(NSData *)gif attempts:(int)attempts {
+    if (![self current]) return;
+    CFRange selection;
+    if (!unpack(attribute(field, kAXSelectedTextRangeAttribute), kAXValueCFRangeType, &selection)) return;
+    if (selection.length == 0 && selection.location == replacement.location + replacement.length && attempts) {
+        id target = (__bridge id)field;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (target == (__bridge id)self->field && !self->token)
+                [self commitWebText:value shortcut:shortcut paste:paste gif:gif attempts:attempts - 1];
+        });
+        return;
+    }
+    if (selection.location != replacement.location || selection.length != replacement.length ||
+        ![shortcut isEqual:forRange(field, kAXStringForRangeParameterizedAttribute, selection)]) return;
+    if ([self pasteGIF:gif url:value command:paste]) return;
+    NSMutableData *characters = [NSMutableData dataWithLength:value.length * sizeof(UniChar)];
+    [value getCharacters:characters.mutableBytes range:NSMakeRange(0, value.length)];
+    for (int down = 1; down >= 0; down--) {
+        CGEventRef event = CGEventCreateKeyboardEvent(NULL, value.length ? 0 : kVK_Delete, down);
+        if (!event) return;
+        CGEventSetFlags(event, 0);
+        if (value.length) CGEventKeyboardSetUnicodeString(event, value.length, characters.bytes);
+        CGEventPostToPid(pid, event);
+        CFRelease(event);
+    }
+    if (value.length) [self didInsert:value]; else shrug_show_settings(false);
+}
+
 - (BOOL)replace:(NSString *)value gif:(NSData *)gif {
     id paste = gif.length ? pasteCommand(app) : nil;
     if (gif.length && ![self validSelection]) { [self dismiss]; return NO; }
     BOOL settings = !localRows && [[token substringFromIndex:self.trigger.length].lowercaseString isEqual:@"settings"];
+    NSString *shortcut = token;
     [self dismiss];
     if (AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute, (__bridge CFTypeRef)rangeValue(replacement)) != kAXErrorSuccess) return NO;
-    if (paste && writeGIF(value, gif)) {
-        AXError result = AXUIElementPerformAction((__bridge AXUIElementRef)paste, kAXPressAction);
-        // A timeout doesn't tell us whether the app already pasted.
-        if (result == kAXErrorCannotComplete) return YES;
-        if (result == kAXErrorSuccess) { [self didInsert:value]; return YES; }
+    if (chromium) {
+        [self commitWebText:settings ? @"" : value shortcut:shortcut paste:paste gif:gif attempts:10];
+        return YES;
     }
+    if ([self pasteGIF:gif url:value command:paste]) return YES;
     if (AXUIElementSetAttributeValue(field, kAXSelectedTextAttribute, (__bridge CFStringRef)(settings ? @"" : value)) != kAXErrorSuccess) {
         AXUIElementSetAttributeValue(field, kAXSelectedTextRangeAttribute, (__bridge CFTypeRef)rangeValue(CFRangeMake(replacement.location + replacement.length, 0)));
         return NO;
