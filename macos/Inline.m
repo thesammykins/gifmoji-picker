@@ -112,19 +112,23 @@ static NSString *shortcode(AXUIElementRef field, NSString *trigger, CFRange *ran
     return token;
 }
 
-static NSPoint originForCaret(CGRect bounds, NSSize size) {
+static NSPoint caretPoint(CGRect bounds) {
     CGFloat top = NSMaxY(NSScreen.screens.firstObject.frame);
-    NSPoint caret = NSMakePoint(bounds.origin.x, top - CGRectGetMaxY(bounds));
-    NSScreen *display = NSScreen.mainScreen;
-    for (NSScreen *screen in NSScreen.screens) {
-        if (NSPointInRect(caret, screen.frame)) { display = screen; break; }
-    }
-    NSRect frame = NSInsetRect(display.visibleFrame, 6, 6);
-    CGFloat y = caret.y - size.height - 5;
-    if (y < NSMinY(frame)) y = caret.y + bounds.size.height + 5;
-    return NSMakePoint(MAX(NSMinX(frame), MIN(caret.x, NSMaxX(frame) - size.width)),
-                       MAX(NSMinY(frame), MIN(y, NSMaxY(frame) - size.height)));
+    return NSMakePoint(bounds.origin.x, top - CGRectGetMaxY(bounds));
 }
+
+static NSScreen *caretScreen(NSPoint caret) {
+    for (NSScreen *screen in NSScreen.screens) {
+        if (NSPointInRect(caret, screen.frame)) return screen;
+    }
+    return NSScreen.mainScreen;
+}
+
+@interface Results : NSView
+@end
+@implementation Results
+- (BOOL)isFlipped { return YES; }
+@end
 
 @interface InlinePanel : NSPanel
 @end
@@ -140,7 +144,7 @@ static NSPoint originForCaret(CGRect bounds, NSSize size) {
 - (void)drawRect:(NSRect)dirty {
     [super drawRect:dirty];
     [NSColor.tertiaryLabelColor setFill];
-    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(187, 8, 30, 4) xRadius:2 yRadius:2] fill];
+    [[NSBezierPath bezierPathWithRoundedRect:NSMakeRect(NSWidth(self.bounds)-35, NSMidY(self.bounds)-2, 30, 4) xRadius:2 yRadius:2] fill];
 }
 @end
 
@@ -200,6 +204,10 @@ static id pasteCommand(AXUIElementRef app) {
     CFMachPortRef navigation;
     pid_t pid;
     NSPanel *panel;
+    NSScrollView *list;
+    CGRect bounds;
+    NSRect placed;
+    BOOL dragged;
     Header *header;
     NSArray<MatchButton *> *buttons;
     NSArray<NSArray *> *rows, *localRows;
@@ -271,34 +279,41 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         panel.contentView = blur;
     }
     content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    content.wantsLayer = YES;
+    content.layer.cornerRadius = 22;
+    list = [[NSScrollView alloc] initWithFrame:content.bounds];
+    list.drawsBackground = NO;
+    list.documentView = [Results new];
+    [content addSubview:list];
     header = [Header labelWithString:@""];
     header.frame = NSMakeRect(15, 179, 222, 26);
     header.font = [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
-    header.lineBreakMode = NSLineBreakByTruncatingTail;
+    header.usesSingleLineMode = NO;
+    header.lineBreakMode = NSLineBreakByCharWrapping;
+    header.cell.wraps = YES;
     header.autoresizingMask = NSViewMinYMargin;
     [content addSubview:header];
     NSButton *gear = [MatchButton buttonWithImage:[NSImage imageWithSystemSymbolName:@"gearshape" accessibilityDescription:@"Settings"] target:self action:@selector(settings:)];
     gear.bordered = NO;
     gear.frame = NSMakeRect(240, 176, 34, 34);
-    gear.autoresizingMask = NSViewMinYMargin;
+    gear.autoresizingMask = NSViewMinYMargin | NSViewMinXMargin;
     [content addSubview:gear];
     NSMutableArray *items = [NSMutableArray array];
     for (int i = 0; i < 5; i++) {
         MatchButton *button = [MatchButton buttonWithTitle:@"" target:self action:@selector(choose:)];
         button.tag = i;
-        button.frame = NSMakeRect(6, 134 - i * 42, 272, 40);
         button.imagePosition = NSImageLeft;
         button.imageScaling = NSImageScaleProportionallyDown;
-        button.autoresizingMask = NSViewMinYMargin;
         button.bordered = NO;
         button.alignment = NSTextAlignmentLeft;
-        button.lineBreakMode = NSLineBreakByTruncatingTail;
+        button.lineBreakMode = NSLineBreakByWordWrapping;
+        button.cell.wraps = YES;
         button.focusRingType = NSFocusRingTypeNone;
         button.wantsLayer = YES;
         [button addTrackingArea:[[NSTrackingArea alloc] initWithRect:NSZeroRect
             options:NSTrackingMouseMoved | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:button userInfo:nil]];
         button.layer.cornerRadius = 14;
-        [content addSubview:button];
+        [list.documentView addSubview:button];
         [items addObject:button];
     }
     buttons = items;
@@ -368,7 +383,8 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     NSString *framework = [front.executableURL.lastPathComponent stringByAppendingString:@" Framework.framework/Resources/chrome_100_percent.pak"];
     NSURL *frameworks = [front.bundleURL URLByAppendingPathComponent:@"Contents/Frameworks"];
     chromium = framework && [[frameworks URLByAppendingPathComponent:framework] checkResourceIsReachableAndReturnError:nil];
-    if (chromium && !retries)
+    // The first authorized attempt may be a retry after an Ask First dialog.
+    if (chromium)
         AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
     if (AXObserverCreate(pid, changed, &observer) != kAXErrorSuccess) {
         [self retry];
@@ -387,6 +403,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 - (void)focus {
     [self dismiss];
     if (!app || !observer) return;
+    if (![self authorized]) { [self retry]; return; }
     AXUIElementRef next = (__bridge_retained AXUIElementRef)attribute(app, kAXFocusedUIElementAttribute);
     if (field) {
         if (!next || !CFEqual(field, next)) inserted = nil;
@@ -414,10 +431,13 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     retries = 0;
 }
 
-- (BOOL)current {
+- (BOOL)authorized {
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
-    if (!field || NSApp.keyWindow || IsSecureEventInputEnabled() || front.processIdentifier != pid) return NO;
-    if (scopedAccess() && !permitted(front.bundleIdentifier)) return NO;
+    return self.enabled && front.processIdentifier == pid && permitted(front.bundleIdentifier);
+}
+
+- (BOOL)current {
+    if (!field || NSApp.keyWindow || IsSecureEventInputEnabled() || ![self authorized]) return NO;
     id focused = attribute(app, kAXFocusedUIElementAttribute);
     return focused && CFEqual(field, (__bridge CFTypeRef)focused) && editable(field);
 }
@@ -433,11 +453,16 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         MatchButton *button = buttons[i];
         button.hidden = i >= rows.count;
         if (button.hidden) continue;
-        button.layer.backgroundColor = (i == selected ? NSColor.systemBlueColor : NSColor.clearColor).CGColor;
-        button.contentTintColor = i == selected ? NSColor.whiteColor : NSColor.labelColor;
-        button.font = [NSFont systemFontOfSize:15];
-        if (localRows || i == gifIndex) button.title = [@"   " stringByAppendingString:rows[i][1]];
-        else button.title = [NSString stringWithFormat:@"   %@   %@%@", rows[i][0], self.trigger, rows[i][1]];
+        NSColor *blue = [NSColor colorWithSRGBRed:9/255. green:93/255. blue:187/255. alpha:1];
+        button.layer.backgroundColor = (i == selected ? blue : NSColor.clearColor).CGColor;
+        NSString *title = localRows || i == gifIndex ? rows[i][1] : [NSString stringWithFormat:@"%@   %@", rows[i][0], rows[i][1]];
+        NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
+        style.firstLineHeadIndent = style.headIndent = 10;
+        style.tailIndent = -10;
+        button.attributedTitle = [[NSAttributedString alloc] initWithString:title attributes:@{
+            NSFontAttributeName:header.font, NSParagraphStyleAttributeName:style,
+            NSForegroundColorAttributeName:i == selected ? NSColor.whiteColor : NSColor.labelColor}];
+        button.accessibilityLabel = title;
     }
 }
 
@@ -476,10 +501,8 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 
 - (void)present:(BOOL)fresh {
     CFRange range = replacement;
-    NSSize size = NSMakeSize(284, 48 + 42 * rows.count);
-    NSPoint origin = NSMakePoint(NSMinX(panel.frame), NSMaxY(panel.frame) - size.height);
     if (fresh) {
-        CGRect bounds;
+        dragged = NO;
         id rect = forRange(field, kAXBoundsForRangeParameterizedAttribute, CFRangeMake(range.location, 1));
         if (!unpack(rect, kAXValueCGRectType, &bounds) || bounds.size.height <= 0) {
             rect = forRange(field, kAXBoundsForRangeParameterizedAttribute, CFRangeMake(range.location + range.length, 0));
@@ -490,20 +513,60 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
                 if (!unpack(rect, kAXValueCGRectType, &bounds) || bounds.size.height <= 0) { [self dismiss]; return; }
             }
         }
-        origin = originForCaret(bounds, size);
+    } else if (!NSEqualRects(panel.frame, placed)) {
+        dragged = YES;
     }
-    header.stringValue = localRows ? @"Powered by KLIPY" : token;
+    NSPoint caret = caretPoint(bounds);
+    NSScreen *display = dragged ? panel.screen : caretScreen(caret);
+    NSRect screen = NSInsetRect(display.visibleFrame, 6, 6);
+    CGFloat fontSize = MAX(15, [NSFont preferredFontForTextStyle:NSFontTextStyleBody options:@{}].pointSize + 2);
+    header.font = [NSFont systemFontOfSize:fontSize];
+    NSMutableParagraphStyle *heading = [NSMutableParagraphStyle new];
+    heading.tailIndent = -42;
+    heading.lineBreakMode = NSLineBreakByCharWrapping;
+    NSString *query = localRows ? @"Powered by KLIPY" : [token substringFromIndex:self.trigger.length];
+    header.attributedStringValue = [[NSAttributedString alloc] initWithString:query attributes:@{
+        NSParagraphStyleAttributeName:heading, NSFontAttributeName:header.font, NSForegroundColorAttributeName:NSColor.labelColor}];
+    [self highlight];
+    CGFloat width = MAX(308, [query sizeWithAttributes:@{NSFontAttributeName:header.font}].width + 112);
     for (MatchButton *button in buttons) {
+        if (button.hidden) continue;
         button.image = nil;
         if (localRows && button.tag < (NSInteger)rows.count && rows[button.tag].count == 3) {
             NSData *data = rows[button.tag][2];
-            if (data.length) button.image = [[NSImage alloc] initWithData:data];
+            if (data.length) {
+                button.image = [[NSImage alloc] initWithData:data];
+                button.image.size = NSMakeSize(60, 38);
+            }
         }
+        width = MAX(width, button.attributedTitle.size.width + (button.image ? 112 : 48));
     }
-    NSRect screen = (panel.screen ?: NSScreen.mainScreen).visibleFrame;
-    if (!fresh) origin.y = MAX(origin.y, NSMinY(screen));
+    width = MIN(ceil(width), MIN(NSWidth(screen), 36 * fontSize));
+    CGFloat height = 0;
+    for (MatchButton *button in buttons) {
+        if (button.hidden) continue;
+        NSSize limit = NSMakeSize(width - (button.image ? 88 : 24), CGFLOAT_MAX);
+        NSRect text = [button.attributedTitle boundingRectWithSize:limit options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading];
+        CGFloat h = MAX(40, ceil(NSHeight(text)) + 14);
+        button.frame = NSMakeRect(0, height, width - 12, h);
+        height += h + 2;
+    }
+    CGFloat head = MAX(42, ceil([header.cell cellSizeForBounds:NSMakeRect(0, 0, width - 62, CGFLOAT_MAX)].height) + 20);
+    NSSize size = NSMakeSize(width, MIN(height + head + 6, NSHeight(screen)));
+    NSPoint origin = NSMakePoint(caret.x, caret.y - size.height - 5);
+    if (origin.y < NSMinY(screen)) origin.y = caret.y + bounds.size.height + 5;
+    if (dragged) origin = NSMakePoint(NSMinX(panel.frame), NSMaxY(panel.frame) - size.height);
+    origin.x = MAX(NSMinX(screen), MIN(origin.x, NSMaxX(screen) - width));
+    origin.y = MAX(NSMinY(screen), MIN(origin.y, NSMaxY(screen) - size.height));
     [panel setFrame:(NSRect){origin, size} display:NO];
-    [self highlight];
+    placed = panel.frame;
+    [panel.effectiveAppearance performAsCurrentDrawingAppearance:^{
+        self->header.superview.layer.backgroundColor = [NSColor.windowBackgroundColor colorWithAlphaComponent:0.94].CGColor;
+    }];
+    header.frame = NSMakeRect(15, size.height - head + 10, width - 62, head - 20);
+    list.frame = NSMakeRect(6, 6, width - 12, size.height - head - 6);
+    [list.documentView setFrameSize:NSMakeSize(width - 12, height)];
+    [list.documentView scrollPoint:buttons[selected].frame.origin];
     if (!panel.visible) [panel orderFrontRegardless];
     if (!navigation) {
         navigation = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault,
@@ -665,6 +728,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     else if (!pasting) {
         selected = (selected + rows.count + (key == kVK_DownArrow ? 1 : -1)) % rows.count;
         [self highlight];
+        [buttons[selected] scrollRectToVisible:buttons[selected].bounds];
     }
     return YES;
 }

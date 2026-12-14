@@ -62,11 +62,19 @@ fn fold(s: &str) -> String {
 struct Entry {
     reaction: Reaction,
     key: String,
-    aliases: Vec<(&'static str, String)>,
+    aliases: Vec<String>,
     keywords: String,
 }
 
 pub struct Catalog(Vec<Entry>);
+
+fn readable(name: &str) -> String {
+    match name {
+        "thumbsup" => "thumbs up".into(),
+        "tableflip" => "table flip".into(),
+        _ => name.replace(['_', '-'], " "),
+    }
+}
 
 fn variant(emoji: &'static emojis::Emoji, gender: Gender) -> &'static emojis::Emoji {
     if gender == Gender::Neutral || emoji.group() != emojis::Group::PeopleAndBody {
@@ -94,10 +102,10 @@ fn variant(emoji: &'static emojis::Emoji, gender: Gender) -> &'static emojis::Em
 impl Catalog {
     pub fn new(settings: &Settings) -> Self {
         let mut entries = Vec::new();
-        let mut add = |name: &str, value: &str, aliases, keywords: &str| {
+        let mut add = |name: &str, label: String, value: &str, aliases, keywords: &str| {
             entries.push(Entry {
                 reaction: Reaction {
-                    name: name.into(),
+                    name: label,
                     value: value.into(),
                 },
                 key: fold(name),
@@ -106,7 +114,7 @@ impl Catalog {
             });
         };
         for (name, value) in &settings.shortcuts {
-            add(name, value, vec![], "");
+            add(name, name.clone(), value, vec![], "");
         }
         for emoji in emojis::iter() {
             let chosen = variant(emoji, settings.gender);
@@ -114,16 +122,18 @@ impl Catalog {
                 .skin_tones()
                 .and_then(|mut tones| tones.nth(settings.skin_tone))
                 .unwrap_or(chosen);
-            let aliases = emoji.shortcodes().skip(1).map(|a| (a, fold(a))).collect();
+            let aliases = emoji.shortcodes().skip(1).map(fold).collect();
+            let name = emoji.shortcode().unwrap_or(emoji.name());
             add(
-                emoji.shortcode().unwrap_or(emoji.name()),
+                name,
+                emoji.name().into(),
                 chosen.as_str(),
                 aliases,
                 emoji.name(),
             );
         }
         for &(name, value) in FACES {
-            add(name, value, vec![], "");
+            add(name, readable(name), value, vec![], "");
         }
         Self(entries)
     }
@@ -142,36 +152,32 @@ impl Catalog {
         let mut prefix = vec![];
         let mut other = vec![];
         for entry in &self.0 {
-            let (bucket, name) = if entry.key == term || entry.reaction.value == query {
-                (&mut exact, entry.reaction.name.as_str())
-            } else if let Some((alias, _)) = entry.aliases.iter().find(|(_, key)| *key == term) {
-                (&mut exact, *alias)
+            let bucket = if entry.key == term
+                || entry.reaction.value == query
+                || entry.aliases.contains(&term)
+            {
+                &mut exact
             } else if prefix.len() >= limit {
                 continue;
-            } else if entry.key.starts_with(&term) {
-                (&mut prefix, entry.reaction.name.as_str())
-            } else if let Some((alias, _)) =
-                entry.aliases.iter().find(|(_, key)| key.starts_with(&term))
+            } else if entry.key.starts_with(&term)
+                || entry.aliases.iter().any(|key| key.starts_with(&term))
             {
-                (&mut prefix, *alias)
+                &mut prefix
             } else if other.len() < limit
                 && (entry.key.contains(&term) || entry.keywords.contains(&term))
             {
-                (&mut other, entry.reaction.name.as_str())
+                &mut other
             } else {
                 continue;
             };
-            bucket.push((name, &entry.reaction.value));
+            bucket.push(&entry.reaction);
         }
         exact
             .into_iter()
             .chain(prefix)
             .chain(other)
             .take(limit)
-            .map(|(name, value)| Reaction {
-                name: name.into(),
-                value: value.clone(),
-            })
+            .cloned()
             .collect()
     }
 }

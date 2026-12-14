@@ -39,6 +39,7 @@ struct Picker {
     #[cfg(target_os = "macos")]
     guide: setup::Guide,
     screen: Screen,
+    placement: Option<rune::WindowPlacement>,
     tray: Option<rune::Tray>,
     shortcut: Option<rune::ShortcutId>,
     login: rune::LoginItemStatus,
@@ -285,6 +286,9 @@ impl Picker {
             Key::Enter => self.submit(tx, event.mods.shift),
             _ => return false,
         }
+        if matches!(event.key, Key::Down | Key::Up) {
+            tx.scroll_into_view(format!("item-{}", self.selected));
+        }
         tx.instant();
         true
     }
@@ -478,13 +482,26 @@ fn surface(t: &tok::Theme) -> El {
         .window_drag()
         .radius(22.)
         .continuous_corners()
-        .system_material(rune::SystemMaterial::Glass)
-        .fill(t.card.alpha(0.48));
+        .fill(t.card.alpha(0.94));
     #[cfg(not(target_os = "macos"))]
     panel.fill(t.card)
 }
 
 fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
+    let content = picker_content(s, cx);
+    #[cfg(target_os = "macos")]
+    return col()
+        .w_full()
+        .h_full()
+        .radius(22.)
+        .continuous_corners()
+        .system_material(rune::SystemMaterial::Glass)
+        .child(content);
+    #[cfg(not(target_os = "macos"))]
+    content
+}
+
+fn picker_content(s: &Picker, cx: &mut Cx<Picker>) -> El {
     use crate::settings::Theme;
     let dark = match s.settings.theme {
         Theme::System => cx.system_dark(),
@@ -502,6 +519,8 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
     if !matches!(s.screen, Screen::Search) {
         return preferences::view(s, &t, tok::accent(0, dark));
     }
+    let scale = cx.system_text_scale().max(1.);
+    let body = rune::TextStyle::new(15. * scale, 400.).lh(21. * scale);
     let panel = surface(&t).padding(8.).gap(2.);
     #[cfg(target_os = "macos")]
     let panel = panel.child(
@@ -518,11 +537,11 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
     );
     let mut panel = panel.child(
         row()
-            .h(42.)
+            .h(42. * scale)
             .center_y()
             .px(10.)
             .child(
-                text_input(&s.query, type_::BODY.lh(26.))
+                text_input(&s.query, body.lh(26. * scale))
                     .key("query")
                     .label("Search reactions")
                     .single_line()
@@ -551,6 +570,7 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
                     .on_press(Picker::preferences),
             ),
     );
+    let mut results = col().w_full().gap(2.);
     let start = (s.selected / PAGE * PAGE).min(s.count().saturating_sub(PAGE));
     for i in (start..s.count()).take(PAGE) {
         let item = s.result_index(i).map(|index| &s.results()[index]);
@@ -564,14 +584,15 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
             .key(format!("item-{i}"))
             .role("button")
             .label(&label)
-            .h(44.)
+            .min_h(44. * scale)
+            .py(2.)
             .w_full()
             .center_y()
             .px(10.)
             .gap(10.)
             .radius(if cfg!(target_os = "macos") { 14. } else { 8. })
             .fill(if active {
-                tok::accent(0, dark)
+                Color::srgb(0x095dbb)
             } else {
                 Color::TRANSPARENT
             })
@@ -585,12 +606,12 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
             });
         let Some(item) = item else {
             line = line
-                .child(text(label).font(type_::BODY).truncate_fade().color(fg))
+                .child(text(label).font(body).wrap_anywhere().shrink().color(fg))
                 .child(spacer());
             if active {
                 line = line.child(text("↵").color(fg));
             }
-            panel = panel.child(line);
+            results = results.child(line);
             continue;
         };
         let gif = s.gifs().is_some();
@@ -606,32 +627,67 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
         if emoji {
             line = line.child(
                 text(&item.value)
-                    .font(rune::TextStyle::new(22., 400.))
+                    .font(rune::TextStyle::new(22. * scale, 400.))
                     .color(fg),
             )
         }
-        let name = if gif || command {
-            item.name.clone()
-        } else {
-            format!("{}{}", s.settings.trigger, item.name)
-        };
         line = line
-            .child(text(name).font(type_::BODY).truncate_fade().color(fg))
+            .child(text(label).font(body).wrap_anywhere().shrink().color(fg))
             .child(spacer());
         if !emoji && !gif {
             line = line.child(
-                text(item.value.lines().next().unwrap_or(""))
-                    .font(type_::BODY)
-                    .truncate_fade()
+                text(&item.value)
+                    .font(body)
+                    .wrap_anywhere()
+                    .shrink()
                     .color(fg),
             )
         }
         if active {
             line = line.child(text("↵").color(fg))
         }
-        panel = panel.child(line);
+        results = results.child(line);
     }
-    panel = panel.child(spacer());
+    let window = cx.window_size();
+    let results = results
+        .key("rows")
+        .on_layout_tx(move |s: &mut Picker, [_, _, _, height], tx| {
+            let width = (364. * scale).ceil().max(window.0);
+            let page = (44. * scale + 2.) * PAGE as f32;
+            let height = (height.max(page) + 42. * scale + 74.).ceil();
+            if let Some(p) = &s.placement
+                && let Some(((left, top), (w, h))) = p.logical_work_area()
+            {
+                let (x, y) = p.logical_position();
+                let width = width.min(w - 16.);
+                let height = height.min(h - 48.);
+                if (width, height) == window {
+                    return;
+                }
+                let right = left as f32 + w - width - 8.;
+                let bottom = top as f32 + h - height - 40.;
+                if x as f32 <= right && y as f32 <= bottom {
+                    tx.resize_window_instant((width, height));
+                    return;
+                }
+                tx.instant();
+                tx.set_window_frame([(x as f32).min(right), (y as f32).min(bottom), width, height]);
+            } else {
+                let size = (width.min(720.), height.min(620.));
+                if size != window {
+                    tx.resize_window_instant(size);
+                }
+            }
+        });
+    panel = panel.child(
+        col()
+            .key("results")
+            .grow(1.)
+            .scroll(rune::ScrollSpec {
+                stick_bottom: false,
+            })
+            .child(results),
+    );
     #[cfg(target_os = "macos")]
     if s.guide.practice {
         return panel.child(setup::practice_bar(tok::accent(0, dark)));
@@ -684,7 +740,11 @@ pub fn run(settings: Settings) {
         }),
         poll: Some(Picker::poll),
         on_key: Some(Picker::key),
-        ..AppSpec::without_init("Shrug", (364., 330.), view)
+        ..AppSpec::without_init("Shrug", (364., 346.), view)
+    })
+    .on_placement(|s, placement, _| {
+        s.placement = Some(placement);
+        false
     });
     #[cfg(target_os = "macos")]
     let app = app
@@ -706,6 +766,7 @@ pub fn run(settings: Settings) {
         query.focused = true;
         let catalog = Catalog::new(&settings);
         let mut s = Picker {
+            placement: None,
             #[cfg(target_os = "macos")]
             guide: setup::Guide::default(),
             #[cfg(target_os = "macos")]

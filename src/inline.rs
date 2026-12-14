@@ -63,7 +63,7 @@ impl Engine {
         let labels = self
             .matches
             .iter()
-            .map(|r| format!("{}   {}{}", r.value, self.settings.trigger, r.name))
+            .map(|r| format!("{}   {}", r.value, r.name))
             .collect();
         let mut table = LookupTable::new(labels, 5, true, true).unwrap();
         table.set_cursor_pos(self.selected as i64);
