@@ -2,11 +2,6 @@ use super::*;
 use crate::settings::Setup;
 use Step::*;
 
-unsafe extern "C" {
-    fn install_input() -> bool;
-    fn input_active() -> bool;
-}
-
 #[derive(Default)]
 pub(super) struct Guide {
     pub practice: bool,
@@ -20,7 +15,6 @@ pub(super) enum Step {
     Paste,
     Pasted,
     Inline,
-    Choose,
     Blocked,
     Trial,
     Inserted,
@@ -31,7 +25,7 @@ pub(super) enum Step {
 pub(super) fn initial(state: Setup) -> Screen {
     match state {
         Setup::Welcome => Screen::Setup(Welcome),
-        Setup::Input => Screen::Setup(Choose),
+        Setup::Input => Screen::Setup(Inline),
         Setup::Finished => Screen::Search,
     }
 }
@@ -44,7 +38,7 @@ impl Picker {
         self.guide.from_setup = false;
         self.screen = Screen::Setup(step);
         self.field = TextEdit::new("");
-        if matches!(step, Paste | Trial) {
+        if matches!(step, Paste) {
             tx.focus("example", false)
         }
     }
@@ -57,8 +51,7 @@ impl Picker {
             }
             Screen::Setup(Paste | Pasted | Defaults) => Welcome,
             Screen::Setup(Inline) => Defaults,
-            Screen::Setup(Choose) => Inline,
-            Screen::Setup(Blocked | Trial) => Choose,
+            Screen::Setup(Blocked | Trial) => Inline,
             Screen::Setup(Inserted) => Trial,
             _ => return false,
         };
@@ -71,30 +64,23 @@ impl Picker {
             self.show(tx, None)
         }
     }
-    fn install(&mut self, tx: &mut Tx) {
-        if !unsafe { install_input() } {
-            self.message = "Couldn’t install Shrug Input from this app";
-            return;
-        }
+    fn allow(&mut self, tx: &mut Tx) {
         if !self.settings.inline {
-            self.toggle_inline(tx);
+            self.switch_inline(tx);
             if !self.settings.inline {
                 return;
             }
         }
         if self.change(|v| v.setup = Setup::Input) {
-            self.step(Choose, tx)
+            self.check(tx);
+            if !mac::trusted() {
+                mac::request();
+            }
         }
     }
     pub(super) fn check(&mut self, tx: &mut Tx) {
-        self.step(
-            if unsafe { input_active() } {
-                Trial
-            } else {
-                Blocked
-            },
-            tx,
-        )
+        mac::configure(self);
+        self.step(if mac::trusted() { Trial } else { Blocked }, tx)
     }
 }
 
@@ -151,29 +137,21 @@ pub(super) fn view(s: &Picker, step: Step, t: &tok::Theme, accent: Color) -> El 
         Welcome => "Meet Shrug",
         Paste => "Paste it here",
         Pasted => "That’s it.",
-        Inline => "Type where you’re writing",
-        Choose => "Choose Shrug Input",
-        Blocked => "Shrug Input isn’t active",
+        Inline => "Inline suggestions",
+        Blocked => "Allow Accessibility",
         Trial => "Try inline completion",
         Inserted => "Inline completion works",
         Defaults => "Make it yours",
         Done => "Ready when you are",
     };
-    let mut panel = col()
-        .w_full()
-        .h_full()
-        .padding(16.)
-        .gap(8.)
-        .fill(t.card)
-        .child(head)
-        .child(
-            text(title)
-                .font(rune::TextStyle::new(21., 600.))
-                .color(t.text),
-        );
+    let mut panel = surface(t).padding(16.).gap(8.).child(head).child(
+        text(title)
+            .font(rune::TextStyle::new(21., 600.))
+            .color(t.text),
+    );
     let mut left = link("Picker only").on_press(|s: &mut Picker, tx: &mut Tx| {
         if s.settings.inline {
-            s.toggle_inline(tx);
+            s.switch_inline(tx);
         }
         if !s.settings.inline {
             s.step(Defaults, tx)
@@ -200,42 +178,27 @@ pub(super) fn view(s: &Picker, step: Step, t: &tok::Theme, accent: Color) -> El 
             left = link("Set preferences").on_press(go(Defaults));
             primary("Try it").on_press(|s: &mut Picker, tx: &mut Tx| s.show(tx, None))
         }
-        Paste | Trial => {
-            let paste = matches!(step, Paste);
-            let prompt = if paste {
-                "Use ⌘V in any app. Try it in this field first.".into()
-            } else {
-                format!("Type {}shrug and press Return.", s.settings.trigger)
-            };
-            panel = panel.child(body(&prompt)).child(
-                row().h(42.).center_y().px(8.).radius(8.).fill(t.bg).child(
-                    text_input(&s.field, type_::BODY.lh(26.))
-                        .single_line()
-                        .grow(1.)
-                        .key("example")
-                        .label("Try a reaction")
-                        .color(t.text)
-                        .placeholder("Your reaction", t.text_secondary)
-                        .on_edit(|s: &mut Picker| &mut s.field)
-                        .on_input_change(move |s: &mut Picker, tx: &mut Tx| {
-                            if paste && s.field.text == s.guide.copied {
-                                s.step(Pasted, tx)
-                            } else if !paste
-                                && s.catalog
-                                    .search("shrug", 5)
-                                    .iter()
-                                    .any(|r| r.value == s.field.text)
-                            {
-                                s.step(Inserted, tx)
-                            }
-                        }),
-                ),
-            );
-            left = if paste {
-                link("Try again").on_press(go(Welcome))
-            } else {
-                link("It didn’t work").on_press(go(Blocked))
-            };
+        Paste => {
+            panel = panel
+                .child(body("Use ⌘V in any app. Try it in this field first."))
+                .child(
+                    row().h(42.).center_y().px(8.).radius(8.).fill(t.bg).child(
+                        text_input(&s.field, type_::BODY.lh(26.))
+                            .single_line()
+                            .grow(1.)
+                            .key("example")
+                            .label("Try a reaction")
+                            .color(t.text)
+                            .placeholder("Your reaction", t.text_secondary)
+                            .on_edit(|s: &mut Picker| &mut s.field)
+                            .on_input_change(move |s: &mut Picker, tx: &mut Tx| {
+                                if s.field.text == s.guide.copied {
+                                    s.step(Pasted, tx)
+                                }
+                            }),
+                    ),
+                );
+            left = link("Try again").on_press(go(Welcome));
             link("Skip").on_press(go(Defaults))
         }
         Pasted => {
@@ -254,37 +217,42 @@ pub(super) fn view(s: &Picker, step: Step, t: &tok::Theme, accent: Color) -> El 
         Inline => {
             panel = panel
                 .child(body(&format!(
-                    "With Shrug Input selected, type {}shrug and press Return to insert a reaction.",
+                    "Type {}shrug in your app and press Return to insert a reaction.",
                     s.settings.trigger
                 )))
                 .child(body(
-                    "macOS sends keystrokes to the active input source. Shrug matches shortcodes on this Mac.",
+                    "Shrug uses Accessibility to read a short stretch of text before the cursor and replace the shortcut on this Mac.",
                 ));
-            primary("Install Shrug Input").on_press(Picker::install)
-        }
-        Choose => {
-            panel = panel
-                .child(body("In Keyboard settings, go to Text Input → Edit. Add Shrug Input and select it in the input menu."))
-                .child(body("If it’s missing, sign out and back in. Setup will resume here."));
-            left = link("Check now").on_press(Picker::check);
-            primary("Open Keyboard settings").on_press(|s: &mut Picker, tx: &mut Tx| {
-                if std::process::Command::new("/usr/bin/open")
-                    .arg("x-apple.systempreferences:com.apple.Keyboard-Settings.extension")
-                    .spawn()
-                    .is_ok()
-                {
-                    s.step(Blocked, tx);
-                    s.handle.hide()
-                } else {
-                    s.message = "Open System Settings → Keyboard"
-                }
+            primary(if mac::trusted() {
+                "Try it"
+            } else {
+                "Allow Accessibility"
             })
+            .on_press(Picker::allow)
         }
         Blocked => {
             panel = panel
-                .child(body("Select Shrug Input in the input menu, then check again. You can keep using the picker without it."))
-                .child(link("Show setup again").on_press(go(Choose)));
-            primary("Check again").on_press(Picker::check)
+                .child(body("In System Settings → Privacy & Security → Accessibility, turn on Shrug. Then come back here to check access."))
+                .child(link("Open System Settings").on_press(Picker::allow));
+            primary("Check access").on_press(Picker::check)
+        }
+        Trial => {
+            panel = panel.child(body(&format!(
+                "In a new TextEdit document, type {}shrug and press Return. Shrug will come back when you insert a reaction.",
+                s.settings.trigger
+            )));
+            left = link("Skip").on_press(go(Defaults));
+            primary("Open TextEdit").on_press(|s: &mut Picker| {
+                if std::process::Command::new("/usr/bin/open")
+                    .args(["-a", "TextEdit"])
+                    .spawn()
+                    .is_ok()
+                {
+                    s.handle.hide()
+                } else {
+                    s.message = "Open TextEdit to try it"
+                }
+            })
         }
         Inserted => {
             left = spacer();

@@ -48,6 +48,8 @@ impl Picker {
             self.all = self.catalog.search("", usize::MAX);
         }
         self.settings = next;
+        #[cfg(target_os = "macos")]
+        mac::configure(self);
         self.message = "";
         true
     }
@@ -221,17 +223,19 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
     } else {
         header
     };
-    let mut panel = col()
-        .w_full()
-        .h_full()
-        .padding(10.)
-        .fill(t.card)
-        .child(header);
+    let mut panel = surface(t).padding(10.).child(header);
     let mut body = col().key(title).grow(1.).scroll(rune::ScrollSpec {
         stick_bottom: false,
     });
     match s.screen {
         Screen::Settings => {
+            let inline = if s.settings.inline { "On" } else { "Off" };
+            #[cfg(target_os = "macos")]
+            let inline = if s.settings.inline && !mac::trusted() {
+                "Allow access ›"
+            } else {
+                inline
+            };
             body = body
                 .child(
                     line(
@@ -244,13 +248,7 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                     )
                     .on_press(Picker::toggle_login),
                 )
-                .child(
-                    line(
-                        "Inline suggestions",
-                        if s.settings.inline { "On" } else { "Off" },
-                    )
-                    .on_press(Picker::toggle_inline),
-                );
+                .child(line("Inline suggestions", inline).on_press(Picker::toggle_inline));
             for (label, value) in [
                 ("Keyboard", s.settings.trigger.clone()),
                 ("Appearance", HANDS[s.settings.skin_tone].to_string()),

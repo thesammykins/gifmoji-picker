@@ -5,7 +5,7 @@ Type `:shrug` and pick 🤷 or `¯\_(ツ)_/¯` from the same list. Shrug is a Ru
 The picker and inline completion work differently:
 
 - **Picker:** open Shrug, search, then click a result or press Enter to copy it. Paste it into your app. Esc hides the window. Press Ctrl+Shift+Space to bring it back while Shrug is running.
-- **Inline:** on Linux with IBus, type `:thu` in a text field. Use ↑ or ↓ to change the selection. Enter inserts it and Esc keeps what you typed.
+- **Inline:** on macOS with Accessibility or Linux with IBus, type `:thu` in a supported text field. Use ↑ or ↓ to change the selection. Enter inserts it and Esc keeps what you typed.
 
 The picker runs on Apple silicon and Linux X11. Windows is unverified and doesn't have inline completion yet. On desktops that don't identify the foreground app, Shrug suppresses hotkey and inline activation so it doesn't override your exclusions. You can open the picker directly.
 
@@ -15,7 +15,11 @@ With stable Rust and Xcode Command Line Tools installed, run `./macos/package.sh
 
 On first launch, try copying and pasting a reaction. Choose **Picker only** to stop there. You can repeat the walkthrough from Settings → Run setup.
 
-For experimental inline completion, choose **Set up inline → Install Shrug Input**. Shrug copies the bundled input source to `~/Library/Input Methods/`. Add it under System Settings → Keyboard → Text Input → Edit, then select it in the input menu. If it’s missing, sign out, sign back in and reopen Shrug. An active input source receives keystrokes. Shrug matches shortcodes locally. Installation and detection of an inactive source have been verified. Insertion still needs verification with macOS approval.
+For inline completion, choose **Set up inline → Allow Accessibility**. Turn on Shrug in System Settings → Privacy & Security → Accessibility, then return to Shrug and choose **Check access**. Keep your usual keyboard selected. If you installed Shrug Input from an earlier preview, remove it from Keyboard → Text Input → Edit.
+
+Type `:` at the start of a line or after whitespace. You can change the trigger to `::` in Settings → Keyboard. Drag the inline header to move suggestions for this shortcut. The next one opens at the new cursor. The standalone picker remembers its position while Shrug runs.
+
+Shrug checks up to 67 UTF-16 units before the cursor in the focused editable field. It skips secure fields and excluded apps, matches locally and replaces only the shortcut without using the clipboard. While suggestions are open, Shrug handles the arrow keys, Return and Escape. Editors that don't expose text ranges, cursor bounds or replacement through macOS Accessibility may need the standalone picker.
 
 ## Run from source
 

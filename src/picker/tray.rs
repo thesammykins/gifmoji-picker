@@ -37,7 +37,13 @@ pub(super) fn create(handle: AppHandle<Picker>, inline: bool) -> Option<Tray> {
                 s.preferences(tx);
                 s.handle.open()
             }),
-            "pause" => handle.update(Picker::toggle_inline),
+            "pause" => handle.update(|s, tx| {
+                if s.settings.inline {
+                    s.switch_inline(tx)
+                } else {
+                    s.toggle_inline(tx)
+                }
+            }),
             "quit" => handle.quit(),
             _ => (),
         },
@@ -49,6 +55,15 @@ pub(super) fn create(handle: AppHandle<Picker>, inline: bool) -> Option<Tray> {
 
 impl Picker {
     pub(super) fn toggle_inline(&mut self, tx: &mut Tx) {
+        #[cfg(target_os = "macos")]
+        if !mac::trusted() {
+            self.step(setup::Step::Inline, tx);
+            self.handle.open();
+            return;
+        }
+        self.switch_inline(tx)
+    }
+    pub(super) fn switch_inline(&mut self, tx: &mut Tx) {
         tx.instant();
         if self.change(|v| v.inline = !v.inline)
             && let Some(tray) = &self.tray
@@ -66,10 +81,8 @@ impl Picker {
         tx.instant();
         #[cfg(target_os = "macos")]
         {
-            if matches!(
-                self.screen,
-                Screen::Setup(setup::Step::Blocked | setup::Step::Choose)
-            ) {
+            mac::dismiss();
+            if matches!(self.screen, Screen::Setup(setup::Step::Blocked)) {
                 self.check(tx);
                 self.handle.open();
                 return;

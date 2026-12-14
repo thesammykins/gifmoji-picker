@@ -10,6 +10,8 @@ use rune::{
 };
 use std::sync::mpsc::{self, Receiver};
 
+#[cfg(target_os = "macos")]
+mod mac;
 mod preferences;
 #[cfg(target_os = "macos")]
 mod setup;
@@ -229,6 +231,8 @@ impl Picker {
             self.message = "Couldn’t save excluded apps";
             return;
         }
+        #[cfg(target_os = "macos")]
+        mac::configure(self);
         self.message = "";
         self.screen = Screen::Exclusions;
     }
@@ -307,23 +311,17 @@ fn exclusions(s: &Picker, t: &tok::Theme, accent: Color) -> El {
     if !adding {
         header = header.child(button("add", "+ Add app").on_press(Picker::choose_app))
     }
-    let mut panel = col()
-        .w_full()
-        .h_full()
-        .padding(10.)
-        .fill(t.card)
-        .child(header)
-        .child(
-            row().h(40.).center_y().px(8.).child(
-                text(if adding {
-                    "Choose an app"
-                } else {
-                    "Excluded apps"
-                })
-                .font(rune::TextStyle::new(17., 600.))
-                .color(t.text),
-            ),
-        );
+    let mut panel = surface(t).padding(10.).child(header).child(
+        row().h(40.).center_y().px(8.).child(
+            text(if adding {
+                "Choose an app"
+            } else {
+                "Excluded apps"
+            })
+            .font(rune::TextStyle::new(17., 600.))
+            .color(t.text),
+        ),
+    );
     if let Screen::Add { filter, .. } = &s.screen {
         panel = panel.child(
             row().h(38.).center_y().px(8.).child(
@@ -387,6 +385,19 @@ fn exclusions(s: &Picker, t: &tok::Theme, accent: Color) -> El {
     panel
 }
 
+fn surface(t: &tok::Theme) -> El {
+    let panel = col().w_full().h_full();
+    #[cfg(target_os = "macos")]
+    return panel
+        .window_drag()
+        .radius(22.)
+        .continuous_corners()
+        .system_material(rune::SystemMaterial::Glass)
+        .fill(t.card.alpha(0.48));
+    #[cfg(not(target_os = "macos"))]
+    panel.fill(t.card)
+}
+
 fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
     use crate::settings::Theme;
     let dark = match s.settings.theme {
@@ -405,47 +416,55 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
     if !matches!(s.screen, Screen::Search) {
         return preferences::view(s, &t, tok::accent(0, dark));
     }
-    let mut panel = col()
-        .w_full()
-        .h_full()
-        .padding(8.)
-        .gap(2.)
-        .fill(t.card)
-        .child(
-            row()
-                .h(42.)
-                .center_y()
-                .px(10.)
-                .child(
-                    text_input(&s.query, type_::BODY.lh(26.))
-                        .key("query")
-                        .label("Search reactions")
-                        .single_line()
-                        .grow(1.)
-                        .color(t.text)
-                        .placeholder("Search reactions", t.text_secondary)
-                        .on_edit(|s: &mut Picker| &mut s.query)
-                        .on_input_change(|s: &mut Picker, _| s.refresh())
-                        .on_input_key(Picker::key)
-                        .on_submit(Picker::submit),
-                )
-                .child(
-                    row()
-                        .key("settings")
-                        .role("button")
-                        .label("Settings")
-                        .focusable(true)
-                        .center_y()
-                        .h(34.)
-                        .px(6.)
-                        .child(
-                            text("⚙︎")
-                                .font(rune::TextStyle::new(21., 400.))
-                                .color(t.text_secondary),
-                        )
-                        .on_press(Picker::preferences),
-                ),
-        );
+    let panel = surface(&t).padding(8.).gap(2.);
+    #[cfg(target_os = "macos")]
+    let panel = panel.child(
+        row()
+            .h(8.)
+            .center_y()
+            .child(spacer())
+            .child(
+                el().size(34., 4.)
+                    .radius(2.)
+                    .fill(t.text_secondary.alpha(0.4)),
+            )
+            .child(spacer()),
+    );
+    let mut panel = panel.child(
+        row()
+            .h(42.)
+            .center_y()
+            .px(10.)
+            .child(
+                text_input(&s.query, type_::BODY.lh(26.))
+                    .key("query")
+                    .label("Search reactions")
+                    .single_line()
+                    .grow(1.)
+                    .color(t.text)
+                    .placeholder("Search reactions", t.text_secondary)
+                    .on_edit(|s: &mut Picker| &mut s.query)
+                    .on_input_change(|s: &mut Picker, _| s.refresh())
+                    .on_input_key(Picker::key)
+                    .on_submit(Picker::submit),
+            )
+            .child(
+                row()
+                    .key("settings")
+                    .role("button")
+                    .label("Settings")
+                    .focusable(true)
+                    .center_y()
+                    .h(34.)
+                    .px(6.)
+                    .child(
+                        text("⚙︎")
+                            .font(rune::TextStyle::new(21., 400.))
+                            .color(t.text_secondary),
+                    )
+                    .on_press(Picker::preferences),
+            ),
+    );
     for (i, item) in s
         .results()
         .iter()
@@ -464,7 +483,7 @@ fn view(s: &Picker, cx: &mut Cx<Picker>) -> El {
             .center_y()
             .px(10.)
             .gap(10.)
-            .radius(8.)
+            .radius(if cfg!(target_os = "macos") { 14. } else { 8. })
             .fill(if active {
                 tok::accent(0, dark)
             } else {
@@ -571,7 +590,7 @@ pub fn run(settings: Settings) {
         .window_options(
             rune::WindowOptions::launcher_panel()
                 .visible(true)
-                .macos(|m| m.corner_radius(14.).shadow(true)),
+                .macos(|m| m.corner_radius(22.).shadow(true)),
         )
         .on_focus(|s, focused, _| {
             if !focused && matches!(s.screen, Screen::Search) {
@@ -616,6 +635,8 @@ pub fn run(settings: Settings) {
     .keep_running()
     .on_ready(move |_: &rune::WindowHandle| {
         ready.update(|s, _| {
+            #[cfg(target_os = "macos")]
+            mac::configure(s);
             if s.tray.is_none() {
                 s.tray = tray::create(s.handle.clone(), s.settings.inline);
                 #[cfg(target_os = "macos")]

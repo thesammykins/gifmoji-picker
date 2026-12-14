@@ -30,30 +30,6 @@ cat > "$app/Contents/Info.plist" <<EOF
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>
 EOF
-input="$app/Contents/Helpers/Shrug Input.app"
-mkdir -p "$input/Contents/MacOS" "$input/Contents/Resources"
-install -m755 target/release/shrug "$input/Contents/MacOS/ShrugInput"
-sips -s format tiff -z 18 18 assets/tray.png --out "$input/Contents/Resources/Shrug.tiff" >/dev/null
-cat > "$input/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.thesammykins.inputmethod.Shrug</string>
-<key>CFBundleName</key><string>Shrug Input</string>
-<key>CFBundleExecutable</key><string>ShrugInput</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>$version</string>
-<key>LSUIElement</key><true/>
-<key>NSPrincipalClass</key><string>NSApplication</string>
-<key>InputMethodConnectionName</key><string>com.thesammykins.inputmethod.Shrug.IMK_Connection</string>
-<key>InputMethodServerControllerClass</key><string>ShrugController</string>
-<key>TISInputSourceID</key><string>com.thesammykins.inputmethod.Shrug</string>
-<key>TISIntendedLanguage</key><string>en</string>
-<key>TISIconIsTemplate</key><true/>
-<key>tsInputMethodIconFileKey</key><string>Shrug.tiff</string>
-</dict></plist>
-EOF
-codesign --force --sign - "$input"
-codesign --verify --strict "$input"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 ditto -c -k --keepParent "$app" "target/Shrug-$version-$(uname -m).zip"
