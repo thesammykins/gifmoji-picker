@@ -9,7 +9,7 @@ Type `:shrug` where you’re writing and pick 🤷 or `¯\_(ツ)_/¯` from the s
   <img src="assets/screenshots/search.webp" width="364" alt="Typing ::shaka finds 🤙. Typing ::laugh shows local reactions first, then KLIPY previews. The down arrow selects a GIF.">
 </picture>
 
-Recorded at normal speed on Linux with **Search KLIPY with emoji** enabled on `main`.
+Recorded at normal speed on Linux with **Search KLIPY with emoji** enabled.
 
 ## Get started
 
@@ -37,7 +37,7 @@ If your desktop can’t tell Shrug which app is active, Shrug skips the hotkey a
 
 Save your [KLIPY API key](https://partner.klipy.com/api-keys) in **Settings → GIF search**. Type `:wave`, press **↓** to reach **Search KLIPY**, then **Enter**. **Esc** returns to local results. If you put the search action **Last**, press **↑** from the first match instead. In the standalone picker, `gif wave` followed by **Enter** goes straight to GIFs.
 
-**On `main`, after v0.1.0:** turn on **Search KLIPY with emoji** to see GIFs alongside local matches. Choose **Below three** or **After best match**. You can select a GIF by title before its preview loads. If you’ve already moved to a local match, it stays selected as GIFs arrive.
+Turn on **Search KLIPY with emoji** to see GIFs alongside local matches. Choose **Below three** or **After best match**. You can select a GIF by title before its preview loads. If you’ve already moved to a local match, it stays selected as GIFs arrive.
 
 <img src="assets/screenshots/laugh.png" width="46%" alt="Light picker showing two KLIPY GIFs below three local matches for ::laugh"> <img src="assets/screenshots/wave.png" width="46%" alt="Dark picker with a text wave still selected after GIFs arrived above it">
 
