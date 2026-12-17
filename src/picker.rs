@@ -45,6 +45,12 @@ enum GifUpdate {
     Preview(usize, Option<Vec<u8>>),
 }
 
+enum Preview {
+    Placeholder,
+    Decoding(Image),
+    Ready(Image),
+}
+
 struct Picker {
     #[cfg(target_os = "macos")]
     guide: setup::Guide,
@@ -64,7 +70,7 @@ struct Picker {
     rows: Vec<Reaction>,
     gif_start: usize,
     gif_due: Option<Instant>,
-    previews: Vec<Option<Image>>,
+    previews: Vec<Preview>,
     selected: usize,
     message: &'static str,
     pending: Option<Receiver<GifUpdate>>,
@@ -328,16 +334,32 @@ impl Picker {
                     } else {
                         "Powered by KLIPY"
                     };
-                    self.previews.resize_with(rows.len(), || None);
+                    self.previews
+                        .resize_with(rows.len(), || Preview::Placeholder);
                     self.gif_start = self.settings.mixed_position.index(self.rows.len());
                     if !self.rows.is_empty() && self.selected >= self.gif_start {
                         self.selected += rows.len();
                     }
                     self.rows.splice(self.gif_start..self.gif_start, rows);
                 }
-                GifUpdate::Preview(i, bytes) => {
-                    self.previews[i] = bytes.map(|p| self.cache.as_ref().unwrap().load(p));
+                GifUpdate::Preview(i, Some(bytes)) => {
+                    self.previews[i] = Preview::Decoding(self.cache.as_ref().unwrap().load(bytes));
                 }
+                GifUpdate::Preview(_, None) => {}
+            }
+        }
+        // The image cache wakes the app after decoding, even after the last download.
+        for preview in &mut self.previews {
+            if let Preview::Decoding(image) = preview
+                && image.is_ready()
+            {
+                *preview = if image.error().is_some() {
+                    Preview::Placeholder
+                } else {
+                    tx.animated();
+                    Preview::Ready(image.clone())
+                };
+                changed = true;
             }
         }
         changed
@@ -751,8 +773,24 @@ fn picker_content(s: &Picker, cx: &mut Cx<Picker>) -> El {
         if let Some(image) = preview {
             let slot = el().size(64., 40.).radius(5.);
             line = line.child(match image {
-                Some(image) => slot.pixels_fit(image.pixels(), SurfaceFit::Fill),
-                None => slot.fill(t.text.alpha(0.08)),
+                Preview::Ready(image) => {
+                    let thumbnail = slot
+                        .key(format!("preview-{i}"))
+                        .pixels_fit(image.pixels(), SurfaceFit::Fill);
+                    if cx.system_reduced_motion() {
+                        thumbnail.transition(rune::Transition::none())
+                    } else {
+                        thumbnail
+                            .transition(rune::Transition::scale(0.92))
+                            .transition_motion(
+                                rune::Curve::tween(0.18, rune::Easing::cubic(0.2, 0.75, 0.3, 1.)),
+                                rune::Anim::INSTANT,
+                            )
+                    }
+                }
+                _ => slot
+                    .transition(rune::Transition::none())
+                    .fill(t.text.alpha(0.08)),
             });
         }
         if emoji {

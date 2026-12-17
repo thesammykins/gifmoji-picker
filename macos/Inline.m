@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 
 extern bool shrug_permits(const char *, const char *);
@@ -150,8 +151,30 @@ static NSScreen *caretScreen(NSPoint caret) {
 @end
 
 @interface MatchButton : NSButton
+@property(nonatomic, strong) CALayer *preview;
 @end
 @implementation MatchButton
+- (void)showPreview:(NSImage *)image {
+    CALayer *layer = [CALayer layer];
+    layer.frame = [self.cell imageRectForBounds:self.bounds];
+    layer.contents = image;
+    layer.cornerRadius = 5;
+    layer.masksToBounds = YES;
+    [self.layer addSublayer:layer];
+    self.preview = layer;
+    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) return;
+
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @0;
+    CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    scale.fromValue = @0.92;
+    for (CABasicAnimation *animation in @[fade, scale]) {
+        animation.toValue = @1;
+        animation.duration = 0.18;
+        animation.timingFunction = [CAMediaTimingFunction functionWithControlPoints:0.2 :0.75 :0.3 :1];
+        [layer addAnimation:animation forKey:animation.keyPath];
+    }
+}
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)mouseMoved:(NSEvent *)event {
     if (self.action == @selector(choose:)) [NSApp sendAction:@selector(hover:) to:self.target from:self];
@@ -555,6 +578,8 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     [self highlight];
     CGFloat width = MAX(308, [query sizeWithAttributes:@{NSFontAttributeName:header.font}].width + 112);
     for (MatchButton *button in buttons) {
+        [button.preview removeFromSuperlayer];
+        button.preview = nil;
         if (button.hidden) continue;
         button.image = nil;
         if (NSLocationInRange(button.tag, gifRows)) {
@@ -655,7 +680,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
                         NSImage *image = [[NSImage alloc] initWithData:data];
                         if (!image) return;
                         image.size = NSMakeSize(60, 38);
-                        self->buttons[self->gifRows.location + i].image = image;
+                        [self->buttons[self->gifRows.location + i] showPreview:image];
                     });
                 });
             }

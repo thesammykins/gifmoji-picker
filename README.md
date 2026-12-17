@@ -4,7 +4,12 @@ Type `:shrug` where you’re writing and pick 🤷 or `¯\_(ツ)_/¯` from the s
 
 **[Download Shrug](https://github.com/thesammykins/gifmoji-picker/releases/latest)** · [Set up inline suggestions](#inline-suggestions) · [Search GIFs](#gif-search) · [Build from source](#build-from-source)
 
-<img src="assets/screenshots/inline.png" width="601" alt="Shrug beside the cursor in TextEdit. Typing ::shrug after ‘Where did the weekend go?’ brings up emoji and text shrugs.">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="assets/screenshots/laugh.png">
+  <img src="assets/screenshots/search.webp" width="364" alt="Typing ::shaka finds 🤙. Typing ::laugh shows local reactions first, then KLIPY previews. The down arrow selects a GIF.">
+</picture>
+
+Recorded at normal speed on Linux with **Search KLIPY with emoji** enabled on `main`.
 
 ## Get started
 
@@ -45,6 +50,8 @@ Shrug saves the key in your OS credential store. Linux needs an unlocked Secret 
 ## Inline suggestions
 
 ### macOS
+
+<img src="assets/screenshots/inline.png" width="601" alt="Shrug beside the cursor in TextEdit. Typing ::shrug after ‘Where did the weekend go?’ brings up emoji and text shrugs.">
 
 Choose **Picker only** during setup if you just want to copy and paste. To enable inline suggestions later, open **Settings → Run setup**, then **Set up inline → Allow access**. In **System Settings → Privacy & Security**, use the pane for your macOS version:
 
