@@ -1,0 +1,49 @@
+name: Build Shrug
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS (Apple silicon)
+            runner: macos-26
+            build: ./macos/package.sh
+            artifact: target/Shrug-*-arm64.zip
+          - platform: Linux (amd64)
+            runner: ubuntu-24.04
+            build: ./linux/package.sh
+            artifact: target/shrug_*_amd64.deb
+          - platform: Windows (x64)
+            runner: windows-2025
+            build: cargo build --locked --release
+            artifact: target/release/shrug.exe
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libdbus-1-dev libxcb1-dev libxkbcommon-dev libwayland-dev libfontconfig-dev
+      - name: Select stable Rust
+        run: rustup default stable
+      - name: Build release binary and package
+        run: ${{ matrix.build }}
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ matrix.artifact }}
+          archive: false
+          if-no-files-found: error
