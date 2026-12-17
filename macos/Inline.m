@@ -6,6 +6,7 @@
 extern bool shrug_permits(const char *, const char *);
 extern const char *shrug_matches(const char *, size_t *);
 extern bool shrug_gifs(const char *, void *);
+extern void shrug_preview(const char *, void *);
 extern void shrug_download_gif(const char *, void *);
 extern void shrug_show_settings(bool);
 extern void shrug_inserted(void);
@@ -158,9 +159,9 @@ static NSScreen *caretScreen(NSPoint caret) {
 @end
 
 // The worker owns the array until it hands it back to the main queue.
-void append_gif(void *context, const char *url, const char *title, const void *data, size_t length) {
+void append_gif(void *context, const char *url, const char *title, const char *preview) {
     NSMutableArray *items = (__bridge NSMutableArray *)context;
-    [items addObject:@[url ? @(url) : @"", @(title), [NSData dataWithBytes:data length:length]]];
+    [items addObject:@[url ? @(url) : @"", @(title), preview ? @(preview) : @""]];
 }
 
 void set_gif_data(void *context, const void *data, size_t length) {
@@ -542,12 +543,8 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     for (MatchButton *button in buttons) {
         if (button.hidden) continue;
         button.image = nil;
-        if (localRows && button.tag < (NSInteger)rows.count && rows[button.tag].count == 3) {
-            NSData *data = rows[button.tag][2];
-            if (data.length) {
-                button.image = [[NSImage alloc] initWithData:data];
-                button.image.size = NSMakeSize(60, 38);
-            }
+        if (localRows && [rows[button.tag][0] length]) {
+            button.image = [[NSImage alloc] initWithSize:NSMakeSize(60, 38)];
         }
         width = MAX(width, button.attributedTitle.size.width + (button.image ? 112 : 48));
     }
@@ -614,6 +611,22 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
             self->needsKey = key;
             self->rows = items;
             [self present:NO];
+            for (NSUInteger i = 0; i < items.count; i++) {
+                NSString *url = items[i][2];
+                if (!url.length) continue;
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    NSMutableData *data = [NSMutableData data];
+                    shrug_preview(url.UTF8String, (__bridge void *)data);
+                    if (!data.length) return;
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        if (request != self->generation) return;
+                        NSImage *image = [[NSImage alloc] initWithData:data];
+                        if (!image) return;
+                        image.size = NSMakeSize(60, 38);
+                        self->buttons[i].image = image;
+                    });
+                });
+            }
         });
     });
 }

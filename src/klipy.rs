@@ -1,5 +1,6 @@
 use crate::reactions::Reaction;
-use std::sync::LazyLock;
+use std::collections::VecDeque;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use url::Url;
 
@@ -13,7 +14,6 @@ static CLIENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .into()
 });
 
-pub type Results = Result<Vec<(Reaction, Option<Vec<u8>>)>, &'static str>;
 pub const MISSING: &str = "No KLIPY key. Return to add one.";
 pub const REJECTED: &str = "Key rejected. Return to change it.";
 
@@ -73,7 +73,7 @@ pub fn download_gif(url: &str) -> Option<Vec<u8>> {
         .filter(|data| data.starts_with(b"GIF89a") || data.starts_with(b"GIF87a"))
 }
 
-pub fn search(query: &str) -> Results {
+pub fn search(query: &str) -> Result<Vec<(Reaction, Option<Url>)>, &'static str> {
     let key = match std::env::var("KLIPY_API_KEY") {
         Ok(k) if !k.trim().is_empty() => k,
         _ => entry()
@@ -126,28 +126,32 @@ pub fn search(query: &str) -> Results {
     if rows.is_empty() && !data.is_empty() {
         return Err("No supported GIFs in response");
     }
-    // Fetch the bounded set in parallel, preserving KLIPY's ranking.
-    Ok(std::thread::scope(|scope| {
-        let mut jobs = vec![];
-        for (row, preview) in rows {
-            let job = scope.spawn(move || {
-                CLIENT
-                    .get(preview?.as_str())
-                    .config()
-                    .timeout_global(Some(Duration::from_secs(2)))
-                    .build()
-                    .call()
-                    .ok()?
-                    .body_mut()
-                    .with_config()
-                    .limit(2_000_000)
-                    .read_to_vec()
-                    .ok()
-            });
-            jobs.push((row, job));
-        }
-        jobs.into_iter()
-            .map(|(row, job)| (row, job.join().unwrap()))
-            .collect()
-    }))
+    Ok(rows)
+}
+
+pub fn preview(url: &str) -> Option<Vec<u8>> {
+    // Only cache validated preview URLs, never queries, keys or full GIFs.
+    static CACHE: Mutex<VecDeque<(String, Vec<u8>)>> = Mutex::new(VecDeque::new());
+    if let Some((_, bytes)) = CACHE.lock().unwrap().iter().find(|(key, _)| key == url) {
+        return Some(bytes.clone());
+    }
+    let bytes = CLIENT
+        .get(url)
+        .config()
+        .timeout_global(Some(Duration::from_secs(2)))
+        .build()
+        .call()
+        .ok()?
+        .body_mut()
+        .with_config()
+        .limit(2_000_000)
+        .read_to_vec()
+        .ok()
+        .filter(|data| data.starts_with(b"GIF89a") || data.starts_with(b"GIF87a"))?;
+    let mut cache = CACHE.lock().unwrap();
+    cache.push_back((url.to_owned(), bytes.clone()));
+    while cache.len() > 20 || cache.iter().map(|(_, b)| b.len()).sum::<usize>() > 8_000_000 {
+        cache.pop_front();
+    }
+    Some(bytes)
 }

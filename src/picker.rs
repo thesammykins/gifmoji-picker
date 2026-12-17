@@ -35,6 +35,11 @@ enum Screen {
     },
 }
 
+enum GifUpdate {
+    Titles(Result<Vec<Reaction>, &'static str>),
+    Preview(usize, Option<Vec<u8>>),
+}
+
 struct Picker {
     #[cfg(target_os = "macos")]
     guide: setup::Guide,
@@ -55,7 +60,7 @@ struct Picker {
     previews: Vec<Option<Image>>,
     selected: usize,
     message: &'static str,
-    pending: Option<Receiver<klipy::Results>>,
+    pending: Option<Receiver<GifUpdate>>,
     #[cfg(target_os = "macos")]
     copying: Option<Receiver<(String, Option<Vec<u8>>)>>,
     wake: Waker,
@@ -215,8 +220,31 @@ impl Picker {
             self.message = "Searching KLIPY…";
             let wake = self.wake.clone();
             std::thread::spawn(move || {
-                if sender.send(klipy::search(&query)).is_ok() {
-                    wake()
+                let (titles, previews) = match klipy::search(&query) {
+                    Ok(results) => {
+                        let (titles, urls): (Vec<_>, Vec<_>) = results.into_iter().unzip();
+                        (Ok(titles), urls)
+                    }
+                    Err(message) => (Err(message), vec![]),
+                };
+                if sender.send(GifUpdate::Titles(titles)).is_err() {
+                    return;
+                }
+                if previews.is_empty() {
+                    drop(sender);
+                    wake();
+                    return;
+                }
+                wake();
+                for (i, url) in previews.into_iter().enumerate() {
+                    let sender = sender.clone();
+                    let wake = wake.clone();
+                    std::thread::spawn(move || {
+                        let bytes = url.and_then(|u| klipy::preview(u.as_str()));
+                        if sender.send(GifUpdate::Preview(i, bytes)).is_ok() {
+                            wake();
+                        }
+                    });
                 }
             });
         }
@@ -232,26 +260,34 @@ impl Picker {
             }
             return true;
         }
-        let Some(result) = self.pending.as_ref().and_then(|r| r.try_recv().ok()) else {
-            return false;
-        };
-        self.pending = None;
-        match result {
-            Err(message) => self.message = message,
-            Ok(rows) => {
-                self.message = if rows.is_empty() {
-                    "No matches"
-                } else {
-                    "Powered by KLIPY"
-                };
-                for (row, preview) in rows {
-                    self.rows.push(row);
-                    self.previews
-                        .push(preview.map(|p| self.cache.as_ref().unwrap().load(p)));
+        let mut changed = false;
+        while let Some(receiver) = &self.pending {
+            let update = match receiver.try_recv() {
+                Ok(update) => update,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.pending = None;
+                    break;
+                }
+            };
+            changed = true;
+            match update {
+                GifUpdate::Titles(Err(message)) => self.message = message,
+                GifUpdate::Titles(Ok(rows)) => {
+                    self.message = if rows.is_empty() {
+                        "No matches"
+                    } else {
+                        "Powered by KLIPY"
+                    };
+                    self.previews.resize_with(rows.len(), || None);
+                    self.rows = rows;
+                }
+                GifUpdate::Preview(i, bytes) => {
+                    self.previews[i] = bytes.map(|p| self.cache.as_ref().unwrap().load(p));
                 }
             }
         }
-        true
+        changed
     }
     fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if self.recording {
@@ -617,12 +653,12 @@ fn picker_content(s: &Picker, cx: &mut Cx<Picker>) -> El {
         let gif = s.gifs().is_some();
         let command = i == 0 && s.settings_result();
         let emoji = command || emojis::get(&item.value).is_some();
-        if let Some(Some(image)) = s.previews.get(i) {
-            line = line.child(
-                el().size(64., 40.)
-                    .radius(5.)
-                    .pixels_fit(image.pixels(), SurfaceFit::Fill),
-            )
+        if let Some(image) = s.previews.get(i) {
+            let slot = el().size(64., 40.).radius(5.);
+            line = line.child(match image {
+                Some(image) => slot.pixels_fit(image.pixels(), SurfaceFit::Fill),
+                None => slot.fill(t.text.alpha(0.08)),
+            });
         }
         if emoji {
             line = line.child(

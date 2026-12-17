@@ -15,8 +15,7 @@ unsafe extern "C" {
         context: *mut c_void,
         url: *const c_char,
         title: *const c_char,
-        data: *const u8,
-        len: usize,
+        preview: *const c_char,
     );
     fn request_access();
     fn dismiss_inline();
@@ -25,6 +24,14 @@ unsafe extern "C" {
 pub(super) fn copy_gif(url: &str, data: &[u8]) -> bool {
     let url = CString::new(url).unwrap();
     unsafe { copy_gif_item(url.as_ptr(), data.as_ptr(), data.len()) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn shrug_preview(url: *const c_char, context: *mut c_void) {
+    let url = unsafe { CStr::from_ptr(url) }.to_string_lossy();
+    if let Some(data) = klipy::preview(&url) {
+        unsafe { set_gif_data(context, data.as_ptr(), data.len()) };
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -128,31 +135,15 @@ unsafe extern "C" fn shrug_gifs(term: *const c_char, context: *mut c_void) -> bo
         result => {
             let message = result.err().unwrap_or("No GIFs found");
             let title = CString::new(message).unwrap();
-            unsafe {
-                append_gif(
-                    context,
-                    std::ptr::null(),
-                    title.as_ptr(),
-                    std::ptr::null(),
-                    0,
-                )
-            };
+            unsafe { append_gif(context, std::ptr::null(), title.as_ptr(), std::ptr::null()) };
             return matches!(message, klipy::MISSING | klipy::REJECTED);
         }
     };
     for (item, preview) in rows {
         let url = CString::new(item.value).unwrap();
         let title = CString::new(item.name.replace('\0', "")).unwrap();
-        let data = preview.as_deref().unwrap_or_default();
-        unsafe {
-            append_gif(
-                context,
-                url.as_ptr(),
-                title.as_ptr(),
-                data.as_ptr(),
-                data.len(),
-            )
-        };
+        let preview = CString::new(preview.as_ref().map_or("", url::Url::as_str)).unwrap();
+        unsafe { append_gif(context, url.as_ptr(), title.as_ptr(), preview.as_ptr()) };
     }
     false
 }
