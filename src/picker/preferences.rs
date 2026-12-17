@@ -32,6 +32,7 @@ impl Picker {
             self.copying = None;
         }
         self.pending = None;
+        self.gif_due = None;
         self.field = TextEdit::new("");
         self.recording = false;
         self.message = "";
@@ -472,26 +473,40 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
             }
         }
         Screen::Klipy => {
+            let mixed = s.settings.mixed_gifs;
+            let position = if mixed {
+                s.settings.mixed_position
+            } else {
+                s.settings.gif_position
+            };
             let mut positions = row().gap(4.).h(40.);
-            for (label, position) in [
+            for (label, option) in [
                 ("After best match", GifPosition::AfterBestMatch),
-                ("Last", GifPosition::Last),
+                if mixed {
+                    ("Below three", GifPosition::AfterThree)
+                } else {
+                    ("Last", GifPosition::Last)
+                },
             ] {
-                positions = positions.child(
-                    choice(label, s.settings.gif_position == position, 14.).on_press(
-                        move |s: &mut Picker| {
-                            s.change(|v| v.gif_position = position);
-                        },
-                    ),
-                );
+                positions = positions.child(choice(label, position == option, 14.).on_press(
+                    move |s: &mut Picker| {
+                        s.change(|v| {
+                            if mixed {
+                                v.mixed_position = option
+                            } else {
+                                v.gif_position = option
+                            }
+                        });
+                    },
+                ));
             }
             body = body
                 .child(
-                    row()
-                        .h(34.)
-                        .px(8.)
-                        .center_y()
-                        .child(text("Search GIFs").font(type_::BODY).color(t.text)),
+                    line("Search KLIPY with emoji", if mixed { "On" } else { "Off" }).on_press(
+                        |s: &mut Picker| {
+                            s.change(|v| v.mixed_gifs = !v.mixed_gifs);
+                        },
+                    ),
                 )
                 .child(positions)
                 .child(

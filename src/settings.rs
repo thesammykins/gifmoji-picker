@@ -44,6 +44,7 @@ pub enum Gender {
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum GifPosition {
     AfterBestMatch,
+    AfterThree,
     Last,
 }
 
@@ -51,6 +52,7 @@ impl GifPosition {
     pub fn index(self, matches: usize) -> usize {
         match self {
             Self::AfterBestMatch => matches.min(1),
+            Self::AfterThree => matches.min(3),
             Self::Last => matches,
         }
     }
@@ -67,6 +69,8 @@ pub struct Settings {
     pub hotkey: String,
     pub trigger: String,
     pub gif_position: GifPosition,
+    pub mixed_gifs: bool,
+    pub mixed_position: GifPosition,
     pub gender: Gender,
     pub skin_tone: usize,
     pub shortcuts: BTreeMap<String, String>,
@@ -91,6 +95,8 @@ impl Default for Settings {
             excluded_apps: vec!["Discord".into(), "Slack".into()],
             trigger: ":".into(),
             gif_position: GifPosition::AfterBestMatch,
+            mixed_gifs: false,
+            mixed_position: GifPosition::AfterThree,
             gender: Gender::Neutral,
             skin_tone: 0,
             shortcuts: BTreeMap::new(),
@@ -158,6 +164,9 @@ impl Settings {
 
     fn validate(&self) -> io::Result<()> {
         let s = self;
+        if s.gif_position == GifPosition::AfterThree || s.mixed_position == GifPosition::Last {
+            return Err(io::Error::other("Invalid GIF position"));
+        }
         if s.skin_tone > 5
             || !(1..=2).contains(&s.trigger.len())
             || !s

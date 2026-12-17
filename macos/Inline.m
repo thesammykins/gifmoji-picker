@@ -4,7 +4,7 @@
 #import <dlfcn.h>
 
 extern bool shrug_permits(const char *, const char *);
-extern const char *shrug_matches(const char *, size_t *);
+extern const char *shrug_matches(const char *, size_t *, size_t *);
 extern bool shrug_gifs(const char *, void *);
 extern void shrug_preview(const char *, void *);
 extern void shrug_download_gif(const char *, void *);
@@ -213,6 +213,7 @@ static id pasteCommand(AXUIElementRef app) {
     NSArray<MatchButton *> *buttons;
     NSArray<NSArray *> *rows, *localRows;
     NSUInteger gifIndex, generation;
+    NSRange gifRows;
     BOOL loading, needsKey, pasting, chromium;
     NSString *token;
     NSString *inserted;
@@ -300,7 +301,8 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     gear.autoresizingMask = NSViewMinYMargin | NSViewMinXMargin;
     [content addSubview:gear];
     NSMutableArray *items = [NSMutableArray array];
-    for (int i = 0; i < 5; i++) {
+    // Up to four local matches and five KLIPY results.
+    for (int i = 0; i < 9; i++) {
         MatchButton *button = [MatchButton buttonWithTitle:@"" target:self action:@selector(choose:)];
         button.tag = i;
         button.imagePosition = NSImageLeft;
@@ -466,7 +468,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         if (button.hidden) continue;
         NSColor *blue = [NSColor colorWithSRGBRed:9/255. green:93/255. blue:187/255. alpha:1];
         button.layer.backgroundColor = (i == selected ? blue : NSColor.clearColor).CGColor;
-        NSString *title = localRows || i == gifIndex ? rows[i][1] : [NSString stringWithFormat:@"%@   %@", rows[i][0], rows[i][1]];
+        NSString *title = NSLocationInRange(i, gifRows) || ![rows[i][0] length] ? rows[i][1] : [NSString stringWithFormat:@"%@   %@", rows[i][0], rows[i][1]];
         NSMutableParagraphStyle *style = [NSMutableParagraphStyle new];
         style.firstLineHeadIndent = style.headIndent = 10;
         style.tailIndent = -10;
@@ -497,10 +499,15 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     pasting = NO;
     generation++;
     localRows = nil;
+    loading = NO;
+    gifRows = NSMakeRange(0, 0);
     gifIndex = NSNotFound;
-    const char *json = shrug_matches(term.UTF8String, &gifIndex);
+    NSUInteger mixed = NSNotFound;
+    const char *json = shrug_matches(term.UTF8String, &gifIndex, &mixed);
     NSMutableArray *matches = json ? [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:json length:strlen(json)] options:NSJSONReadingMutableContainers error:NULL] : nil;
-    if (gifIndex != NSNotFound) [matches insertObject:@[@"", [NSString stringWithFormat:@"Search KLIPY for “%@”", term]] atIndex:gifIndex];
+    if (gifIndex != NSNotFound && (mixed == NSNotFound || !matches.count)) {
+        [matches insertObject:@[@"", [NSString stringWithFormat:@"Search KLIPY for “%@”", term]] atIndex:gifIndex];
+    }
     rows = matches;
     if ([term.lowercaseString isEqual:@"settings"]) rows = @[@[@"⚙︎", @"settings"]];
     if (!rows.count) { [self dismiss]; return; }
@@ -508,6 +515,12 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     replacement = range;
     selected = 0;
     [self present:fresh];
+    if (mixed != NSNotFound && token) {
+        NSUInteger request = generation;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (request == self->generation && [self validSelection]) [self searchGIFsAt:mixed];
+        });
+    }
 }
 
 - (void)present:(BOOL)fresh {
@@ -536,6 +549,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     heading.tailIndent = -42;
     heading.lineBreakMode = NSLineBreakByCharWrapping;
     NSString *query = localRows ? @"Powered by KLIPY" : [token substringFromIndex:self.trigger.length];
+    if (!localRows && gifRows.length) query = [query stringByAppendingString:@"   ·   Powered by KLIPY"];
     header.attributedStringValue = [[NSAttributedString alloc] initWithString:query attributes:@{
         NSParagraphStyleAttributeName:heading, NSFontAttributeName:header.font, NSForegroundColorAttributeName:NSColor.labelColor}];
     [self highlight];
@@ -543,7 +557,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     for (MatchButton *button in buttons) {
         if (button.hidden) continue;
         button.image = nil;
-        if (localRows && [rows[button.tag][0] length]) {
+        if (NSLocationInRange(button.tag, gifRows)) {
             button.image = [[NSImage alloc] initWithSize:NSMakeSize(60, 38)];
         }
         width = MAX(width, button.attributedTitle.size.width + (button.image ? 112 : 48));
@@ -591,14 +605,17 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     return [self current] && [token isEqual:shortcode(field, self.trigger, &range, insertedAt, inserted)] && range.location == replacement.location;
 }
 
-- (void)searchGIFs {
-    if (loading && localRows) return;
-    if (!localRows) localRows = rows;
+- (void)searchGIFsAt:(NSUInteger)position {
+    if (loading) return;
+    BOOL mixed = position != NSNotFound;
+    if (!mixed) {
+        if (!localRows) localRows = rows;
+        selected = 0;
+        rows = @[@[@"", @"Searching KLIPY…"]];
+        [self present:NO];
+    }
     loading = YES;
     needsKey = NO;
-    selected = 0;
-    rows = @[@[@"", @"Searching KLIPY…"]];
-    [self present:NO];
     NSString *query = [token substringFromIndex:self.trigger.length];
     NSUInteger request = ++generation;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -608,8 +625,23 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
             if (request != self->generation) return;
             if (![self validSelection]) { [self dismiss]; return; }
             self->loading = NO;
-            self->needsKey = key;
-            self->rows = items;
+            BOOL found = [items.firstObject[0] length] > 0;
+            self->gifRows = NSMakeRange(mixed ? position : 0, found ? items.count : 0);
+            if (mixed) {
+                NSMutableArray *combined = [self->rows mutableCopy];
+                if (![combined.firstObject[0] length]) [combined removeAllObjects];
+                if (!found) {
+                    if (combined.count && self->selected >= self->gifIndex) self->selected++;
+                    [combined insertObject:@[@"", [NSString stringWithFormat:@"Search KLIPY for “%@”", query]] atIndex:self->gifIndex];
+                } else {
+                    if (combined.count && self->selected >= position) self->selected += items.count;
+                    [combined insertObjects:items atIndexes:[NSIndexSet indexSetWithIndexesInRange:self->gifRows]];
+                }
+                self->rows = combined;
+            } else {
+                self->needsKey = key;
+                self->rows = items;
+            }
             [self present:NO];
             for (NSUInteger i = 0; i < items.count; i++) {
                 NSString *url = items[i][2];
@@ -623,7 +655,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
                         NSImage *image = [[NSImage alloc] initWithData:data];
                         if (!image) return;
                         image.size = NSMakeSize(60, 38);
-                        self->buttons[i].image = image;
+                        self->buttons[self->gifRows.location + i].image = image;
                     });
                 });
             }
@@ -722,12 +754,12 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 - (BOOL)insertLinkOnly:(BOOL)linkOnly {
     if (![self validSelection]) { [self dismiss]; return NO; }
     if (localRows && needsKey) { [self dismiss]; shrug_show_settings(true); return YES; }
-    if (localRows ? ![rows[selected][0] length] : selected == gifIndex) {
-        [self searchGIFs];
+    if (![rows[selected][0] length]) {
+        [self searchGIFsAt:NSNotFound];
         return YES;
     }
     NSString *value = rows[selected][0];
-    if (!localRows || linkOnly) return [self replace:value gif:nil];
+    if (!NSLocationInRange(selected, gifRows) || linkOnly) return [self replace:value gif:nil];
     if (pasting) return YES;
     pasting = YES;
     header.stringValue = @"Loading GIF…";
@@ -753,7 +785,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 - (BOOL)navigate:(int)key shift:(BOOL)shift {
     if (!rows.count) return NO;
     BOOL enter = key == kVK_Return || key == kVK_ANSI_KeypadEnter;
-    if (shift && !(enter && localRows && [rows[selected][0] length])) return NO;
+    if (shift && !(enter && NSLocationInRange(selected, gifRows))) return NO;
     if (enter) return [self insertLinkOnly:shift];
     if (key != kVK_Escape && key != kVK_UpArrow && key != kVK_DownArrow) return NO;
     if (![self validSelection]) { [self dismiss]; return NO; }
@@ -762,6 +794,8 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         generation++;
         rows = localRows;
         localRows = nil;
+        loading = NO;
+        gifRows = NSMakeRange(0, 0);
         selected = gifIndex;
         [self present:NO];
     } else if (key == kVK_Escape) [self dismiss];

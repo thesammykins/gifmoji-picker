@@ -9,6 +9,7 @@ use rune::{
     tok::{self, type_},
 };
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 mod mac;
@@ -57,6 +58,8 @@ struct Picker {
     handle: AppHandle<Self>,
     query: TextEdit,
     rows: Vec<Reaction>,
+    gif_start: usize,
+    gif_due: Option<Instant>,
     previews: Vec<Option<Image>>,
     selected: usize,
     message: &'static str,
@@ -96,7 +99,12 @@ impl Picker {
         if self.guide.practice {
             return None;
         }
-        if self.gifs().is_some() || self.term().trim().is_empty() || self.settings_result() {
+        if self.gifs().is_some()
+            || self.term().trim().is_empty()
+            || self.settings_result()
+            || !self.previews.is_empty()
+            || (!self.rows.is_empty() && (self.gif_due.is_some() || self.pending.is_some()))
+        {
             return None;
         }
         Some(self.settings.gif_position.index(self.rows.len()))
@@ -111,12 +119,24 @@ impl Picker {
     fn count(&self) -> usize {
         self.results().len() + usize::from(self.gif_action().is_some())
     }
+    fn query_changed(&mut self, tx: &mut Tx) {
+        self.refresh();
+        if self.settings.mixed_gifs
+            && self.gif_action().is_some()
+            && self.term().chars().any(char::is_alphanumeric)
+        {
+            let delay = Duration::from_millis(200);
+            self.gif_due = Some(Instant::now() + delay);
+            tx.wake_after(delay);
+        }
+    }
     fn refresh(&mut self) {
         #[cfg(target_os = "macos")]
         {
             self.copying = None;
         }
         self.pending = None;
+        self.gif_due = None;
         self.selected = 0;
         self.previews.clear();
         self.rows.clear();
@@ -169,7 +189,7 @@ impl Picker {
             return;
         }
         #[cfg(target_os = "macos")]
-        if self.gifs().is_some()
+        if (self.gif_start..self.gif_start + self.previews.len()).contains(&index)
             && let Some(item) = self.rows.get(index)
         {
             if !_link_only {
@@ -194,7 +214,10 @@ impl Picker {
         if let Some(item) = self.results().get(index) {
             #[cfg(target_os = "macos")]
             let copied = item.value.clone();
-            tx.copy_then(item.value.clone(), move |s: &mut Self, result, _tx| {
+            let value = item.value.clone();
+            self.gif_due = None;
+            self.pending = None;
+            tx.copy_then(value, move |s: &mut Self, result, _tx| {
                 if result.is_ok() {
                     #[cfg(target_os = "macos")]
                     if matches!(s.screen, Screen::Search) && s.guide.practice {
@@ -212,12 +235,13 @@ impl Picker {
         }
     }
     fn search_gifs(&mut self) {
-        if self.pending.is_none()
-            && let Some(query) = self.gifs().filter(|q| !q.is_empty()).map(str::to_owned)
-        {
+        let query = self.gifs().unwrap_or_else(|| self.term()).trim().to_owned();
+        if self.pending.is_none() && !query.is_empty() {
             let (sender, receiver) = mpsc::channel();
             self.pending = Some(receiver);
-            self.message = "Searching KLIPY…";
+            if self.gifs().is_some() {
+                self.message = "Searching KLIPY…";
+            }
             let wake = self.wake.clone();
             std::thread::spawn(move || {
                 let (titles, previews) = match klipy::search(&query) {
@@ -249,7 +273,16 @@ impl Picker {
             });
         }
     }
-    fn poll(&mut self, _: f64, _: &mut Tx) -> bool {
+    fn poll(&mut self, _: f64, tx: &mut Tx) -> bool {
+        if let Some(due) = self.gif_due {
+            let remaining = due.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.gif_due = None;
+                self.search_gifs();
+            } else {
+                tx.wake_after(remaining);
+            }
+        }
         #[cfg(target_os = "macos")]
         if let Some((url, data)) = self.copying.as_ref().and_then(|r| r.try_recv().ok()) {
             self.copying = None;
@@ -272,6 +305,18 @@ impl Picker {
             };
             changed = true;
             match update {
+                GifUpdate::Titles(result)
+                    if self.gifs().is_none()
+                        && !matches!(&result, Ok(rows) if !rows.is_empty()) =>
+                {
+                    self.pending = None;
+                    if let Some(action) = self.gif_action()
+                        && !self.rows.is_empty()
+                        && self.selected >= action
+                    {
+                        self.selected += 1;
+                    }
+                }
                 GifUpdate::Titles(Err(message)) => self.message = message,
                 GifUpdate::Titles(Ok(rows)) => {
                     self.message = if rows.is_empty() {
@@ -280,7 +325,11 @@ impl Picker {
                         "Powered by KLIPY"
                     };
                     self.previews.resize_with(rows.len(), || None);
-                    self.rows = rows;
+                    self.gif_start = self.settings.mixed_position.index(self.rows.len());
+                    if !self.rows.is_empty() && self.selected >= self.gif_start {
+                        self.selected += rows.len();
+                    }
+                    self.rows.splice(self.gif_start..self.gif_start, rows);
                 }
                 GifUpdate::Preview(i, bytes) => {
                     self.previews[i] = bytes.map(|p| self.cache.as_ref().unwrap().load(p));
@@ -318,7 +367,11 @@ impl Picker {
                 self.refresh();
                 self.selected = self.gif_action().unwrap_or(0);
             }
-            Key::Escape => self.handle.hide(),
+            Key::Escape => {
+                self.gif_due = None;
+                self.pending = None;
+                self.handle.hide();
+            }
             Key::Enter => self.submit(tx, event.mods.shift),
             _ => return false,
         }
@@ -585,7 +638,7 @@ fn picker_content(s: &Picker, cx: &mut Cx<Picker>) -> El {
                     .color(t.text)
                     .placeholder("Search reactions", t.text_secondary)
                     .on_edit(|s: &mut Picker| &mut s.query)
-                    .on_input_change(|s: &mut Picker, _| s.refresh())
+                    .on_input_change(Picker::query_changed)
                     .on_input_key(Picker::key)
                     .on_submit(|s: &mut Picker, tx| s.submit(tx, false)),
             )
@@ -650,10 +703,11 @@ fn picker_content(s: &Picker, cx: &mut Cx<Picker>) -> El {
             results = results.child(line);
             continue;
         };
-        let gif = s.gifs().is_some();
+        let preview = i.checked_sub(s.gif_start).and_then(|n| s.previews.get(n));
+        let gif = preview.is_some();
         let command = i == 0 && s.settings_result();
         let emoji = command || emojis::get(&item.value).is_some();
-        if let Some(image) = s.previews.get(i) {
+        if let Some(image) = preview {
             let slot = el().size(64., 40.).radius(5.);
             line = line.child(match image {
                 Some(image) => slot.pixels_fit(image.pixels(), SurfaceFit::Fill),
@@ -792,6 +846,8 @@ pub fn run(settings: Settings) {
         .on_focus(|s, focused, _| {
             if !focused && matches!(s.screen, Screen::Search) {
                 s.copying = None;
+                s.gif_due = None;
+                s.pending = None;
                 s.handle.hide();
             }
         });
@@ -821,6 +877,8 @@ pub fn run(settings: Settings) {
             handle,
             query,
             rows: vec![],
+            gif_start: 0,
+            gif_due: None,
             previews: vec![],
             selected: 0,
             message: "",

@@ -107,7 +107,11 @@ unsafe extern "C" fn shrug_permits(app: *const c_char, bundle: *const c_char) ->
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn shrug_matches(term: *const c_char, action: *mut usize) -> *const c_char {
+unsafe extern "C" fn shrug_matches(
+    term: *const c_char,
+    action: *mut usize,
+    mixed: *mut usize,
+) -> *const c_char {
     let term = unsafe { CStr::from_ptr(term) }.to_string_lossy();
     INPUT.with_borrow_mut(|slot| {
         let Some(input) = slot else {
@@ -121,6 +125,9 @@ unsafe extern "C" fn shrug_matches(term: *const c_char, action: *mut usize) -> *
             .collect();
         if !term.is_empty() && !term.eq_ignore_ascii_case("settings") {
             unsafe { *action = input.settings.gif_position.index(rows.len()) };
+            if input.settings.mixed_gifs {
+                unsafe { *mixed = input.settings.mixed_position.index(rows.len()) };
+            }
         }
         input.result = CString::new(serde_json::to_vec(&rows).unwrap()).unwrap();
         input.result.as_ptr()
