@@ -146,7 +146,7 @@ impl IBusEngine for Engine {
                 if let Some(term) = self
                     .pending
                     .strip_prefix(&self.settings.trigger)
-                    .filter(|t| !t.is_empty())
+                    .filter(|t| !t.is_empty() || self.settings.trigger.len() == 2)
                 {
                     self.matches = self.catalog.search(term, 5);
                     if self.matches.is_empty() {

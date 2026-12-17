@@ -218,7 +218,7 @@ static id pasteCommand(AXUIElementRef app) {
     CFIndex insertedAt;
     CFRange replacement;
     NSUInteger selected;
-    BOOL refreshQueued;
+    BOOL refreshQueued, observingField;
 }
 @property(copy) NSString *trigger;
 @property BOOL enabled;
@@ -360,6 +360,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 - (void)attach {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(attach) object:nil];
     [self dismiss];
+    observingField = NO;
     if (observer) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopCommonModes);
         CFRelease(observer); observer = NULL;
@@ -401,10 +402,18 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
 }
 
 - (void)focus {
-    [self dismiss];
     if (!app || !observer) return;
-    if (![self authorized]) { [self retry]; return; }
+    if (![self authorized]) { [self dismiss]; [self retry]; return; }
     AXUIElementRef next = (__bridge_retained AXUIElementRef)attribute(app, kAXFocusedUIElementAttribute);
+    // TextEdit repeats focus notifications while typing. Detaching here can
+    // lose the second colon's value change between unsubscribe and subscribe.
+    if (observingField && next && CFEqual(field, next)) {
+        CFRelease(next);
+        if (token) [self queueRefresh];
+        return;
+    }
+    [self dismiss];
+    observingField = NO;
     if (field) {
         if (!next || !CFEqual(field, next)) inserted = nil;
         AXObserverRemoveNotification(observer, field, kAXUIElementDestroyedNotification);
@@ -427,6 +436,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
         [self retry];
         return;
     }
+    observingField = YES;
     if (retries) [self queueRefresh];
     retries = 0;
 }

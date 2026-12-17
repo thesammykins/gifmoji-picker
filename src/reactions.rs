@@ -1,4 +1,5 @@
 use crate::settings::{Gender, Settings};
+use std::collections::HashMap;
 
 const FACES: &[(&str, &str)] = &[
     ("shrug", r"¯\_(ツ)_/¯"),
@@ -66,7 +67,10 @@ struct Entry {
     keywords: Vec<String>,
 }
 
-pub struct Catalog(Vec<Entry>);
+pub struct Catalog {
+    entries: Vec<Entry>,
+    pairs: HashMap<[u8; 2], Vec<usize>>,
+}
 
 fn readable(name: &str) -> String {
     match name {
@@ -101,17 +105,16 @@ fn variant(emoji: &'static emojis::Emoji, gender: Gender) -> &'static emojis::Em
 
 impl Catalog {
     pub fn new(settings: &Settings) -> Self {
-        let mut keywords: std::collections::HashMap<_, _> =
-            include_str!("../assets/emoji-keywords.tsv")
-                .lines()
-                .filter_map(|line| {
-                    let (glyph, words) = line.split_once('\t')?;
-                    Some((
-                        emojis::get(glyph)?.as_str(),
-                        words.split('\t').map(fold).collect::<Vec<_>>(),
-                    ))
-                })
-                .collect();
+        let mut keywords: HashMap<_, _> = include_str!("../assets/emoji-keywords.tsv")
+            .lines()
+            .filter_map(|line| {
+                let (glyph, words) = line.split_once('\t')?;
+                Some((
+                    emojis::get(glyph)?.as_str(),
+                    words.split('\t').map(fold).collect::<Vec<_>>(),
+                ))
+            })
+            .collect();
         let mut entries = Vec::new();
         let mut add = |name: String, value: &str, aliases, keywords| {
             entries.push(Entry {
@@ -147,13 +150,30 @@ impl Catalog {
         for &(name, value) in FACES {
             add(readable(name), value, vec![], vec![]);
         }
-        Self(entries)
+        // Keep postings in catalog order so filtering never changes tie breaks.
+        let mut pairs = HashMap::<_, Vec<usize>>::new();
+        for (i, entry) in entries.iter().enumerate() {
+            let value = fold(&entry.reaction.value);
+            for key in [&entry.key, &value]
+                .into_iter()
+                .chain(&entry.aliases)
+                .chain(&entry.keywords)
+            {
+                for pair in key.as_bytes().array_windows::<2>() {
+                    let ids = pairs.entry(*pair).or_default();
+                    if ids.last() != Some(&i) {
+                        ids.push(i);
+                    }
+                }
+            }
+        }
+        Self { entries, pairs }
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<Reaction> {
         if query.is_empty() {
             return self
-                .0
+                .entries
                 .iter()
                 .take(limit)
                 .map(|e| e.reaction.clone())
@@ -167,12 +187,30 @@ impl Catalog {
             }];
         }
         let term = fold(query);
+        // Every match contains every adjacent byte pair. Start with the rarest.
+        let candidates = term
+            .as_bytes()
+            .array_windows::<2>()
+            .map(|pair| self.pairs.get(pair).map(Vec::as_slice).unwrap_or_default())
+            .min_by_key(|ids| ids.len());
+        match candidates {
+            Some(ids) => Self::rank(ids.iter().map(|&i| &self.entries[i]), query, term, limit),
+            None => Self::rank(self.entries.iter(), query, term, limit),
+        }
+    }
+
+    fn rank<'a>(
+        entries: impl Iterator<Item = &'a Entry>,
+        query: &str,
+        term: String,
+        limit: usize,
+    ) -> Vec<Reaction> {
         let mut exact = vec![];
         let mut prefix = vec![];
         let mut keyword = vec![];
         let mut other = vec![];
         let mut related = vec![];
-        for entry in &self.0 {
+        for entry in entries {
             let bucket = if entry.key == term
                 || entry.reaction.value == query
                 || entry.aliases.contains(&term)
