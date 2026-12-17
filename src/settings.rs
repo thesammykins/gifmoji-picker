@@ -26,7 +26,7 @@ pub fn identity(name: &str) -> String {
     }
 }
 
-#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub enum Theme {
     #[default]
     System,

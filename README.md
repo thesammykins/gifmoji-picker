@@ -22,7 +22,7 @@ With inline suggestions on, **Enter** replaces the shortcut directly in your tex
 
 Click the cog or search for `settings` and press **Enter**.
 
-- Choose a default skin tone and **Neutral**, **Female** or **Male** under **Appearance → Emoji defaults**. Shrug uses your system emoji font.
+- Choose a default skin tone and **Neutral**, **Female** or **Male** under **Settings → Emoji defaults**. Shrug uses your system emoji font.
 - Add a shortcut like `:brb` for “Back in five”, or save a text reaction you don’t want to type twice.
 - Leave Slack and Discord to their own pickers. Both start in **Excluded apps**. Add another app by window name or executable, or remove one to bring Shrug back. Excluding a browser covers all its tabs.
 
@@ -30,7 +30,7 @@ If your desktop can’t tell Shrug which app is active, Shrug skips the hotkey a
 
 ## GIF search
 
-Save your [KLIPY API key](https://partner.klipy.com/api-keys) in **Settings → KLIPY**. Type `:wave`, press **↓** to reach **Search KLIPY**, then **Enter**. **Esc** returns to local results. If you put the search action **Last**, press **↑** from the first match instead. In the standalone picker, `gif wave` followed by **Enter** goes straight to GIFs.
+Save your [KLIPY API key](https://partner.klipy.com/api-keys) in **Settings → GIF search**. Type `:wave`, press **↓** to reach **Search KLIPY**, then **Enter**. **Esc** returns to local results. If you put the search action **Last**, press **↑** from the first match instead. In the standalone picker, `gif wave` followed by **Enter** goes straight to GIFs.
 
 **On `main`, after v0.1.0:** turn on **Search KLIPY with emoji** to see GIFs alongside local matches. Choose **Below three** or **After best match**. You can select a GIF by title before its preview loads. If you’ve already moved to a local match, it stays selected as GIFs arrive.
 

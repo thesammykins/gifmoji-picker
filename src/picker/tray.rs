@@ -64,7 +64,7 @@ impl Picker {
         self.switch_inline(tx)
     }
     pub(super) fn switch_inline(&mut self, tx: &mut Tx) {
-        tx.instant();
+        tx.motion(rune::Spring::new(0.19, 0.));
         if self.change(|v| v.inline = !v.inline)
             && let Some(tray) = &self.tray
         {

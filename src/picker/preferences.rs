@@ -1,12 +1,12 @@
 use super::*;
 use crate::settings::{Gender, GifPosition, Theme};
-use rune::LoginItemStatus;
+use rune::{LoginItemStatus, Spring, Transition};
 
 const HANDS: [&str; 6] = ["👋", "👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿"];
 
 impl Picker {
     pub(super) fn emoji_defaults(&mut self, tx: &mut Tx) {
-        tx.instant();
+        tx.motion(Spring::new(0.19, 0.));
         self.message = "";
         self.screen = Screen::EmojiDefaults;
         self.field = TextEdit::new(&format!("{}shrug", self.settings.trigger));
@@ -133,12 +133,14 @@ impl Picker {
         if self.change(|s| {
             s.shortcuts.insert(name, value);
         }) {
+            self.screen = Screen::Shortcuts { removed: None };
             self.field = TextEdit::new("");
             self.expansion = TextEdit::new("");
             tx.focus("field", false)
         }
     }
     fn credential(&mut self, remove: bool) {
+        self.screen = Screen::Klipy;
         let key = (!remove).then(|| self.field.text.clone());
         if key.as_ref().is_some_and(|k| k.trim().is_empty()) {
             self.message = "Enter a key first";
@@ -162,6 +164,27 @@ impl Picker {
     }
 }
 
+fn hotkey(chord: &str) -> String {
+    chord
+        .split('+')
+        .map(|part| match part {
+            "ctrl" if cfg!(target_os = "macos") => "⌃".into(),
+            "alt" if cfg!(target_os = "macos") => "⌥".into(),
+            "super" if cfg!(target_os = "macos") => "⌘".into(),
+            "shift" if cfg!(target_os = "macos") => "⇧".into(),
+            "super" if cfg!(windows) => "Win".into(),
+            other => {
+                let mut key = other.to_owned();
+                if let Some(first) = key.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                key
+            }
+        })
+        .collect::<Vec<String>>()
+        .join(if cfg!(target_os = "macos") { " " } else { "+" })
+}
+
 pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
     let button = |label: &str| {
         row()
@@ -170,22 +193,82 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
             .label(label)
             .focusable(true)
             .h(36.)
-            .px(6.)
+            .px(8.)
+            .radius(8.)
+            .hover_fill(t.hover)
             .center_y()
-            .child(text(label).color(accent).font(type_::BODY))
+            .child(
+                text(label)
+                    .color(if label.starts_with("Remove") {
+                        Color::srgb(0xd44444)
+                    } else {
+                        accent
+                    })
+                    .font(type_::BODY),
+            )
     };
-    let line = |label: &str, value: &str| {
+    let line = |label: &str| {
         row()
             .key(label.to_owned())
             .role("button")
             .label(label)
             .focusable(true)
-            .h(38.)
+            .min_h(41.)
+            .radius(9.)
+            .hover_fill(t.hover)
             .px(8.)
+            .gap(6.)
             .center_y()
             .child(text(label).font(type_::BODY).color(t.text))
             .child(spacer())
-            .child(text(value).font(type_::BODY).color(accent))
+    };
+    let nav = |label: &str, value: &str| {
+        line(label)
+            .label(format!("{label} {value}"))
+            .child(text(value).font(type_::BODY).color(t.text_secondary))
+            .child(
+                text("›")
+                    .font(rune::TextStyle::new(20., 400.))
+                    .color(t.text_secondary),
+            )
+    };
+    let switch = |label: &str, on: bool| {
+        line(label).role("switch").checked(on).child(
+            row()
+                .size(37., 22.)
+                .radius(11.)
+                .padding(2.)
+                .fill(if on {
+                    Color::srgb(0x218451)
+                } else {
+                    t.text.alpha(0.24)
+                })
+                .motion(Spring::new(0.19, 0.))
+                .child(
+                    el().size(18., 18.)
+                        .radius(9.)
+                        .fill(Color::WHITE)
+                        .offset(if on { 15. } else { 0. }, 0.)
+                        .motion(Spring::new(0.19, 0.)),
+                ),
+        )
+    };
+    let cap = |value: &str| {
+        row().px(7.).py(4.).radius(6.).fill(t.control_track).child(
+            text(value)
+                .font(type_::BODY)
+                .color(t.text)
+                .wrap_anywhere()
+                .shrink(),
+        )
+    };
+    let segments = || {
+        row()
+            .gap(2.)
+            .padding(3.)
+            .radius(10.)
+            .fill(t.control_track)
+            .h(38.)
     };
     let field = |label: &str| {
         text_input(&s.field, type_::BODY.lh(26.))
@@ -204,117 +287,168 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
             .label(label)
             .focusable(true)
             .grow(1.)
-            .h(36.)
+            .h(32.)
             .radius(7.)
             .center_y()
-            .fill(if selected { accent } else { Color::TRANSPARENT })
+            .checked(selected)
+            .hover_fill(if selected { t.indicator } else { t.hover })
+            .fill(if selected {
+                t.indicator
+            } else {
+                Color::TRANSPARENT
+            })
             .child(spacer())
             .child(
                 text(label)
                     .font(rune::TextStyle::new(size, 500.))
-                    .color(if selected { Color::WHITE } else { accent }),
+                    .color(t.text),
             )
             .child(spacer())
     };
     let title = match s.screen {
         Screen::Settings => "Settings",
         Screen::Keyboard => "Keyboard",
-        Screen::Appearance => "Appearance",
         Screen::EmojiDefaults => "Emoji defaults",
-        Screen::Shortcuts => "Shortcuts",
-        Screen::Klipy => "KLIPY",
+        Screen::Shortcuts { .. } => "Shortcuts",
+        Screen::Klipy | Screen::ConfirmKeyRemoval => "GIF search",
         _ => unreachable!(),
     };
-    let header = row()
-        .h(42.)
-        .center_y()
-        .gap(10.)
-        .child(button("‹ Back").on_press(Picker::back))
-        .child(
-            text(title)
-                .font(rune::TextStyle::new(16., 600.))
-                .color(t.text),
-        );
-    #[cfg(target_os = "macos")]
+    let heading = text(title)
+        .font(rune::TextStyle::new(17., 600.))
+        .color(t.text);
+    let header = row().h(42.).center_y().gap(8.);
     let header = if matches!(s.screen, Screen::Settings) {
-        header.child(spacer()).child(
-            button("Run setup")
-                .on_press(|s: &mut Picker, tx: &mut Tx| s.step(setup::Step::Welcome, tx)),
-        )
+        header
+            .child(el().w(1.))
+            .child(heading)
+            .child(spacer())
+            .child(button("Done").on_press(Picker::back))
     } else {
         header
+            .child(button("‹ Back").on_press(Picker::back))
+            .child(heading)
     };
-    let mut panel = surface(t).padding(10.).child(header);
-    let mut body = col().key(title).grow(1.).scroll(rune::ScrollSpec {
-        stick_bottom: false,
-    });
+    let mut panel = surface(t).padding(12.).child(header);
+    let mut body = col()
+        .key(title)
+        .grow(1.)
+        .gap(3.)
+        .transition(Transition::asymmetric(
+            Transition::opacity().combined(Transition::offset(9., 0.)),
+            Transition::identity(),
+        ))
+        .motion(Spring::new(0.19, 0.))
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        });
     match s.screen {
         Screen::Settings => {
-            let inline = if s.settings.inline { "On" } else { "Off" };
+            let inline = switch("Inline suggestions", s.settings.inline);
             #[cfg(target_os = "macos")]
             let inline = if s.settings.inline && !mac::trusted() {
-                "Allow access ›"
+                nav("Inline suggestions", "Allow access")
             } else {
                 inline
             };
-            body = body
-                .child(
-                    line(
-                        "Open at login",
-                        match s.login {
-                            LoginItemStatus::Enabled => "On",
-                            LoginItemStatus::RequiresApproval => "Needs approval",
-                            _ => "Off",
-                        },
-                    )
-                    .on_press(Picker::toggle_login),
-                )
-                .child(line("Inline suggestions", inline).on_press(Picker::toggle_inline));
-            for (label, value) in [
-                ("Keyboard", s.settings.trigger.clone()),
-                ("Appearance", HANDS[s.settings.skin_tone].to_string()),
-                ("Shortcuts", s.settings.shortcuts.len().to_string()),
-                ("Excluded apps", s.settings.excluded_apps.len().to_string()),
-                ("KLIPY", String::new()),
+            let login = match s.login {
+                LoginItemStatus::RequiresApproval => nav("Open at login", "Needs approval"),
+                _ => switch("Open at login", matches!(s.login, LoginItemStatus::Enabled)),
+            };
+            let mut themes = segments();
+            for (label, theme) in [
+                ("System", Theme::System),
+                ("Light", Theme::Light),
+                ("Dark", Theme::Dark),
             ] {
-                body = body.child(line(label, &format!("{value}   ›")).on_press(
-                    move |s: &mut Picker, tx: &mut Tx| {
-                        tx.instant();
-                        s.message = "";
-                        s.field = TextEdit::new("");
-                        s.screen = match label {
-                            "Keyboard" => {
-                                s.field = TextEdit::new(&s.settings.trigger);
-                                Screen::Keyboard
-                            }
-                            "Appearance" => Screen::Appearance,
-                            "Shortcuts" => {
-                                s.expansion = TextEdit::new("");
-                                tx.focus("field", false);
-                                Screen::Shortcuts
-                            }
-                            "Excluded apps" => Screen::Exclusions,
-                            _ => {
-                                tx.focus("field", false);
-                                Screen::Klipy
-                            }
-                        };
+                themes = themes.child(choice(label, s.settings.theme == theme, 13.).on_press(
+                    move |s: &mut Picker| {
+                        s.change(|v| v.theme = theme);
                     },
                 ));
+            }
+            let gender = match s.settings.gender {
+                Gender::Neutral => "Neutral",
+                Gender::Female => "Female",
+                Gender::Male => "Male",
+            };
+            let chord = hotkey(&s.settings.hotkey);
+            body = body
+                .child(login.on_press(Picker::toggle_login))
+                .child(inline.on_press(Picker::toggle_inline))
+                .child(
+                    line("Keyboard")
+                        .label(format!("Keyboard, {}, {chord}", s.settings.trigger))
+                        .child(cap(&s.settings.trigger))
+                        .child(cap(&chord).shrink())
+                        .on_press(|s: &mut Picker, tx: &mut Tx| {
+                            s.message = "";
+                            s.field = TextEdit::new(&s.settings.trigger);
+                            s.screen = Screen::Keyboard;
+                            tx.focus("field", false);
+                        }),
+                )
+                .child(themes)
+                .child(
+                    nav(
+                        "Emoji defaults",
+                        &format!("{}  {gender}", HANDS[s.settings.skin_tone]),
+                    )
+                    .on_press(Picker::emoji_defaults),
+                )
+                .child(
+                    nav(
+                        "GIF search",
+                        if s.settings.mixed_gifs {
+                            "With emoji"
+                        } else {
+                            "On request"
+                        },
+                    )
+                    .on_press(|s: &mut Picker, tx: &mut Tx| {
+                        s.message = "";
+                        s.screen = Screen::Klipy;
+                        tx.focus("field", false);
+                    }),
+                )
+                .child(
+                    nav("Shortcuts", &s.settings.shortcuts.len().to_string()).on_press(
+                        |s: &mut Picker, tx: &mut Tx| {
+                            s.message = "";
+                            s.expansion = TextEdit::new("");
+                            s.screen = Screen::Shortcuts { removed: None };
+                            tx.focus("field", false);
+                        },
+                    ),
+                )
+                .child(
+                    nav("Excluded apps", &s.settings.excluded_apps.len().to_string()).on_press(
+                        |s: &mut Picker| {
+                            s.message = "";
+                            s.screen = Screen::Exclusions { removed: None };
+                        },
+                    ),
+                );
+            #[cfg(target_os = "macos")]
+            {
+                body = body.child(
+                    button("Run setup")
+                        .on_press(|s: &mut Picker, tx: &mut Tx| s.step(setup::Step::Welcome, tx)),
+                );
             }
         }
         Screen::Keyboard => {
             body = body
                 .child(
-                    line(
-                        "Open picker",
-                        if s.recording {
-                            "Press shortcut…"
-                        } else {
-                            &s.settings.hotkey
-                        },
-                    )
-                    .on_press(|s: &mut Picker| s.recording = !s.recording),
+                    line("Open picker")
+                        .child(
+                            cap(&if s.recording {
+                                "Press shortcut…".to_owned()
+                            } else {
+                                hotkey(&s.settings.hotkey)
+                            })
+                            .shrink(),
+                        )
+                        .on_press(|s: &mut Picker| s.recording = !s.recording),
                 )
                 .child(
                     row()
@@ -324,11 +458,11 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                         .center_y()
                         .child(text("Trigger").color(t.text))
                         .child(field("Trigger").on_submit(Picker::trigger))
-                        .child(button("Done").on_press(Picker::trigger)),
+                        .child(button("Save").on_press(Picker::trigger)),
                 );
         }
         Screen::EmojiDefaults => {
-            let mut genders = row().gap(4.).h(40.);
+            let mut genders = segments();
             for (label, gender) in [
                 ("Neutral", Gender::Neutral),
                 ("Female", Gender::Female),
@@ -340,7 +474,7 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                     },
                 ));
             }
-            let mut tones = row().gap(4.).h(40.);
+            let mut tones = segments();
             for (i, hand) in HANDS.iter().enumerate() {
                 tones = tones.child(choice(hand, s.settings.skin_tone == i, 21.).on_press(
                     move |s: &mut Picker| {
@@ -348,87 +482,40 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                     },
                 ));
             }
-            body = body.child(genders).child(tones);
-            let preview = |term: &str| {
-                let value = s
-                    .catalog
-                    .search(term, 1)
-                    .into_iter()
-                    .next()
-                    .map(|r| r.value)
-                    .unwrap_or_default();
-                text(value)
-                    .font(rune::TextStyle::new(23., 400.))
-                    .color(t.text)
-                    .truncate_fade()
-            };
-            for term in ["shrug", "technologist", "wave", "heart"] {
-                let label = format!("{}{term}", s.settings.trigger);
-                body = body.child(
-                    row()
-                        .h(34.)
-                        .center_y()
-                        .px(8.)
-                        .key(label.clone())
-                        .role("button")
-                        .label(&label)
-                        .focusable(true)
-                        .child(text(&label).color(t.text))
-                        .child(spacer())
-                        .child(preview(term))
-                        .on_press(move |s: &mut Picker, tx: &mut Tx| {
-                            s.field = TextEdit::new(&label);
-                            tx.focus("field", false);
-                        }),
-                );
-            }
             let term = s
                 .field
                 .text
                 .strip_prefix(&s.settings.trigger)
                 .unwrap_or(&s.field.text);
-            let mut example = row()
+            let value = s
+                .catalog
+                .search(if term.is_empty() { "shrug" } else { term }, 1)
+                .into_iter()
+                .next()
+                .map(|r| r.value)
+                .unwrap_or_default();
+            body = body
+                .child(
+                    row().min_h(108.).center().child(
+                        text(value)
+                            .wrap_anywhere()
+                            .shrink()
+                            .font(rune::TextStyle::new(44., 400.))
+                            .color(t.text),
+                    ),
+                )
+                .child(tones)
+                .child(genders);
+            let example = row()
                 .h(40.)
                 .center_y()
                 .px(8.)
                 .radius(7.)
                 .fill(t.bg)
                 .child(field("Try a shortcut"));
-            if !term.is_empty() {
-                example = example.child(preview(term));
-            }
             body = body.child(example);
         }
-        Screen::Appearance => {
-            body = body
-                .child(
-                    line(
-                        "Theme",
-                        match s.settings.theme {
-                            Theme::System => "System ›",
-                            Theme::Dark => "Dark ›",
-                            Theme::Light => "Light ›",
-                        },
-                    )
-                    .on_press(|s: &mut Picker| {
-                        s.change(|v| {
-                            v.theme = match v.theme {
-                                Theme::System => Theme::Dark,
-                                Theme::Dark => Theme::Light,
-                                Theme::Light => Theme::System,
-                            }
-                        });
-                    }),
-                )
-                .child(
-                    line(
-                        "Emoji defaults",
-                        &format!("{}   ›", HANDS[s.settings.skin_tone]),
-                    )
-                    .on_press(Picker::emoji_defaults),
-                );
-        }
-        Screen::Shortcuts => {
+        Screen::Shortcuts { .. } => {
             body = body.child(
                 row()
                     .px(8.)
@@ -453,33 +540,39 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                 let name = name.clone();
                 body = body.child(
                     row()
-                        .h(38.)
+                        .min_h(38.)
                         .px(8.)
                         .center_y()
                         .child(
                             text(format!("{}{name}   {value}", s.settings.trigger))
                                 .color(t.text)
-                                .truncate_fade(),
+                                .wrap_anywhere()
+                                .shrink(),
                         )
                         .child(spacer())
                         .child(button("Remove").key(format!("remove-{name}")).on_press(
                             move |s: &mut Picker| {
-                                s.change(|v| {
+                                let previous = s.settings.shortcuts[&name].clone();
+                                if s.change(|v| {
                                     v.shortcuts.remove(&name);
-                                });
+                                }) {
+                                    s.screen = Screen::Shortcuts {
+                                        removed: Some((name.clone(), previous)),
+                                    };
+                                }
                             },
                         )),
                 );
             }
         }
-        Screen::Klipy => {
+        Screen::Klipy | Screen::ConfirmKeyRemoval => {
             let mixed = s.settings.mixed_gifs;
             let position = if mixed {
                 s.settings.mixed_position
             } else {
                 s.settings.gif_position
             };
-            let mut positions = row().gap(4.).h(40.);
+            let mut positions = segments();
             for (label, option) in [
                 ("After best match", GifPosition::AfterBestMatch),
                 if mixed {
@@ -502,11 +595,9 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
             }
             body = body
                 .child(
-                    line("Search KLIPY with emoji", if mixed { "On" } else { "Off" }).on_press(
-                        |s: &mut Picker| {
-                            s.change(|v| v.mixed_gifs = !v.mixed_gifs);
-                        },
-                    ),
+                    switch("Search KLIPY with emoji", mixed).on_press(|s: &mut Picker| {
+                        s.change(|v| v.mixed_gifs = !v.mixed_gifs);
+                    }),
                 )
                 .child(positions)
                 .child(
@@ -520,12 +611,40 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                                 .on_submit(|s: &mut Picker, _: &mut Tx| s.credential(false)),
                         )
                         .child(button("Save").on_press(|s: &mut Picker| s.credential(false))),
-                )
-                .child(button("Remove saved key").on_press(|s: &mut Picker| s.credential(true)));
+                );
+            if matches!(s.screen, Screen::ConfirmKeyRemoval) {
+                body = body.child(
+                    row()
+                        .center_y()
+                        .px(8.)
+                        .child(text("Remove key?").color(t.text))
+                        .child(spacer())
+                        .child(button("Cancel").on_press(Picker::back))
+                        .child(button("Remove").on_press(|s: &mut Picker| s.credential(true))),
+                );
+            } else {
+                body = body.child(
+                    button("Remove saved key")
+                        .on_press(|s: &mut Picker| s.screen = Screen::ConfirmKeyRemoval),
+                );
+            }
         }
         _ => unreachable!(),
     }
     panel = panel.child(body);
+    if let Screen::Shortcuts {
+        removed: Some(pair),
+    } = &s.screen
+    {
+        let (name, value) = pair.clone();
+        panel = panel.child(button("Undo removal").on_press(move |s: &mut Picker| {
+            if s.change(|v| {
+                v.shortcuts.insert(name.clone(), value.clone());
+            }) {
+                s.screen = Screen::Shortcuts { removed: None };
+            }
+        }));
+    }
     if !s.message.is_empty() {
         panel = panel.child(text(s.message).font(type_::LABEL).color(t.text))
     }

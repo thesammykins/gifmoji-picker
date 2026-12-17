@@ -25,11 +25,15 @@ enum Screen {
     Search,
     Settings,
     Keyboard,
-    Appearance,
     EmojiDefaults,
-    Shortcuts,
+    Shortcuts {
+        removed: Option<(String, String)>,
+    },
     Klipy,
-    Exclusions,
+    ConfirmKeyRemoval,
+    Exclusions {
+        removed: Option<String>,
+    },
     Add {
         filter: TextEdit,
         apps: Vec<String>,
@@ -383,7 +387,11 @@ impl Picker {
     }
 
     fn back(&mut self, tx: &mut Tx) {
-        tx.instant();
+        tx.motion(rune::Spring::new(0.19, 0.));
+        if matches!(self.screen, Screen::ConfirmKeyRemoval) {
+            self.screen = Screen::Klipy;
+            return;
+        }
         #[cfg(target_os = "macos")]
         if self.setup_back(tx) {
             return;
@@ -392,10 +400,9 @@ impl Picker {
         self.field = TextEdit::new("");
         self.recording = false;
         if matches!(self.screen, Screen::Add { .. }) {
-            self.screen = Screen::Exclusions;
-        } else if matches!(self.screen, Screen::EmojiDefaults) {
-            self.screen = Screen::Appearance;
+            self.screen = Screen::Exclusions { removed: None };
         } else if matches!(self.screen, Screen::Settings) {
+            tx.instant();
             self.screen = Screen::Search;
             self.refresh();
             tx.focus("query", false);
@@ -413,7 +420,9 @@ impl Picker {
         #[cfg(target_os = "macos")]
         mac::configure(self);
         self.message = "";
-        self.screen = Screen::Exclusions;
+        self.screen = Screen::Exclusions {
+            removed: (!add).then(|| name.to_owned()),
+        };
     }
 
     fn choose_app(&mut self, tx: &mut Tx) {
@@ -479,28 +488,29 @@ fn exclusions(s: &Picker, t: &tok::Theme, accent: Color) -> El {
             .focusable(true)
             .h(36.)
             .px(8.)
+            .radius(8.)
+            .hover_fill(t.hover)
             .center_y()
-            .child(text(label).font(type_::BODY).color(accent))
+            .child(text(label).font(type_::BODY).color(if label == "Remove" {
+                Color::srgb(0xd44444)
+            } else {
+                accent
+            }))
     };
     let mut header = row()
         .center_y()
         .h(44.)
         .child(button("back", if adding { "Cancel" } else { "‹ Back" }).on_press(Picker::back))
+        .child(
+            text(if adding { "Add app" } else { "Excluded apps" })
+                .font(rune::TextStyle::new(17., 600.))
+                .color(t.text),
+        )
         .child(spacer());
     if !adding {
         header = header.child(button("add", "+ Add app").on_press(Picker::choose_app))
     }
-    let mut panel = surface(t).padding(10.).child(header).child(
-        row().h(40.).center_y().px(8.).child(
-            text(if adding {
-                "Choose an app"
-            } else {
-                "Excluded apps"
-            })
-            .font(rune::TextStyle::new(17., 600.))
-            .color(t.text),
-        ),
-    );
+    let mut panel = surface(t).padding(10.).child(header);
     if let Screen::Add { filter, .. } = &s.screen {
         panel = panel.child(
             row().h(38.).center_y().px(8.).child(
@@ -543,10 +553,16 @@ fn exclusions(s: &Picker, t: &tok::Theme, accent: Color) -> El {
         let action = if adding { "Add" } else { "Remove" };
         list = list.child(
             row()
-                .h(42.)
+                .min_h(42.)
                 .center_y()
                 .px(8.)
-                .child(text(&name).font(type_::BODY).color(t.text).truncate_fade())
+                .child(
+                    text(&name)
+                        .font(type_::BODY)
+                        .color(t.text)
+                        .wrap_anywhere()
+                        .shrink(),
+                )
                 .child(spacer())
                 .child(
                     button(&format!("app-{i}"), action)
@@ -558,6 +574,16 @@ fn exclusions(s: &Picker, t: &tok::Theme, accent: Color) -> El {
         );
     }
     panel = panel.child(list);
+    if let Screen::Exclusions {
+        removed: Some(name),
+    } = &s.screen
+    {
+        let name = name.clone();
+        panel = panel.child(
+            button("undo", "Undo removal")
+                .on_press(move |s: &mut Picker, tx: &mut Tx| s.change_app(&name, true, tx)),
+        );
+    }
     if !s.message.is_empty() {
         panel = panel.child(text(s.message).color(t.text))
     }
@@ -602,11 +628,26 @@ fn picker_content(s: &Picker, cx: &mut Cx<Picker>) -> El {
     if let Screen::Setup(step) = s.screen {
         return setup::view(s, step, &t, tok::accent(0, dark));
     }
-    if matches!(s.screen, Screen::Exclusions | Screen::Add { .. }) {
-        return exclusions(s, &t, tok::accent(0, dark));
-    }
+    let window = cx.window_size();
     if !matches!(s.screen, Screen::Search) {
-        return preferences::view(s, &t, tok::accent(0, dark));
+        let panel = if matches!(s.screen, Screen::Exclusions { .. } | Screen::Add { .. }) {
+            exclusions(s, &t, tok::accent(0, dark))
+        } else {
+            preferences::view(s, &t, tok::accent(0, dark))
+        };
+        return panel.on_layout_tx(move |s: &mut Picker, _, tx| {
+            resize(
+                s,
+                window,
+                window.0,
+                if cfg!(target_os = "macos") {
+                    458.
+                } else {
+                    420.
+                },
+                tx,
+            );
+        });
     }
     let scale = cx.system_text_scale().max(1.);
     let body = rune::TextStyle::new(15. * scale, 400.).lh(21. * scale);
@@ -738,37 +779,39 @@ fn picker_content(s: &Picker, cx: &mut Cx<Picker>) -> El {
         }
         results = results.child(line);
     }
-    let window = cx.window_size();
     let results = results
         .key("rows")
         .on_layout_tx(move |s: &mut Picker, [_, _, _, height], tx| {
             let width = (364. * scale).ceil().max(window.0);
             let page = (44. * scale + 2.) * PAGE as f32;
             let height = (height.max(page) + 42. * scale + 74.).ceil();
-            if let Some(p) = &s.placement
-                && let Some(((left, top), (w, h))) = p.logical_work_area()
-            {
-                let (x, y) = p.logical_position();
-                let width = width.min(w - 16.);
-                let height = height.min(h - 48.);
-                if (width, height) == window {
-                    return;
-                }
-                let right = left as f32 + w - width - 8.;
-                let bottom = top as f32 + h - height - 40.;
-                if x as f32 <= right && y as f32 <= bottom {
-                    tx.resize_window_instant((width, height));
-                    return;
-                }
-                tx.instant();
-                tx.set_window_frame([(x as f32).min(right), (y as f32).min(bottom), width, height]);
-            } else {
-                let size = (width.min(720.), height.min(620.));
-                if size != window {
-                    tx.resize_window_instant(size);
-                }
-            }
+            resize(s, window, width, height, tx);
         });
+    fn resize(s: &Picker, window: (f32, f32), width: f32, height: f32, tx: &mut Tx) {
+        if let Some(p) = &s.placement
+            && let Some(((left, top), (w, h))) = p.logical_work_area()
+        {
+            let (x, y) = p.logical_position();
+            let width = width.min(w - 16.);
+            let height = height.min(h - 48.);
+            if (width, height) == window {
+                return;
+            }
+            let right = left as f32 + w - width - 8.;
+            let bottom = top as f32 + h - height - 40.;
+            if x as f32 <= right && y as f32 <= bottom {
+                tx.resize_window_instant((width, height));
+                return;
+            }
+            tx.instant();
+            tx.set_window_frame([(x as f32).min(right), (y as f32).min(bottom), width, height]);
+        } else {
+            let size = (width.min(720.), height.min(620.));
+            if size != window {
+                tx.resize_window_instant(size);
+            }
+        }
+    }
     panel = panel.child(
         col()
             .key("results")
