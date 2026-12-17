@@ -1,6 +1,17 @@
 use crate::reactions::Reaction;
+use std::sync::LazyLock;
 use std::time::Duration;
 use url::Url;
+
+const RESULT_LIMIT: usize = 5;
+static CLIENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .max_redirects(0)
+        .max_idle_connections_per_host(RESULT_LIMIT)
+        .timeout_global(Some(Duration::from_secs(6)))
+        .build()
+        .into()
+});
 
 pub type Results = Result<Vec<(Reaction, Option<Vec<u8>>)>, &'static str>;
 pub const MISSING: &str = "No KLIPY key. Return to add one.";
@@ -47,9 +58,9 @@ pub fn store(key: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(target_os = "macos")]
 pub fn download_gif(url: &str) -> Option<Vec<u8>> {
     // Only called for a selected, validated KLIPY result, never a preview.
-    ureq::get(url)
+    CLIENT
+        .get(url)
         .config()
-        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(5)))
         .build()
         .call()
@@ -82,12 +93,7 @@ pub fn search(query: &str) -> Results {
         ("format_filter", "gif"),
         ("q", query),
     ]);
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(6)))
-        .build()
-        .into();
-    let bytes = agent
+    let bytes = CLIENT
         .get(url.as_str())
         .call()
         .and_then(|mut r| r.body_mut().with_config().limit(1_000_000).read_to_vec())
@@ -102,7 +108,7 @@ pub fn search(query: &str) -> Results {
         .as_array()
         .ok_or("KLIPY search unavailable")?;
     let mut rows = vec![];
-    for item in data.iter().take(5) {
+    for item in data.iter().take(RESULT_LIMIT) {
         let file = &item["file"];
         let gif = |size: &str| media(&file[size]["gif"]["url"]);
         let Some(link) = gif("hd").or_else(|| gif("md")).or_else(|| gif("sm")) else {
@@ -124,9 +130,8 @@ pub fn search(query: &str) -> Results {
     Ok(std::thread::scope(|scope| {
         let mut jobs = vec![];
         for (row, preview) in rows {
-            let agent = agent.clone();
             let job = scope.spawn(move || {
-                agent
+                CLIENT
                     .get(preview?.as_str())
                     .config()
                     .timeout_global(Some(Duration::from_secs(2)))
