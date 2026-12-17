@@ -1,5 +1,5 @@
 use crate::settings::{Gender, Settings};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 const FACES: &[(&str, &str)] = &[
     ("shrug", r"¯\_(ツ)_/¯"),
@@ -64,12 +64,14 @@ struct Entry {
     reaction: Reaction,
     key: String,
     aliases: Vec<String>,
+    shortcode_count: usize,
     keywords: Vec<String>,
 }
 
 pub struct Catalog {
     entries: Vec<Entry>,
     pairs: HashMap<[u8; 2], Vec<usize>>,
+    tones: BTreeMap<String, Vec<&'static emojis::Emoji>>,
 }
 
 fn readable(name: &str) -> String {
@@ -115,8 +117,15 @@ impl Catalog {
                 ))
             })
             .collect();
+        let mut alternate = HashMap::new();
+        for line in include_str!("../assets/emoji-aliases.tsv").lines() {
+            if let Some((glyph, names)) = line.split_once('\t') {
+                alternate.insert(glyph, names);
+            }
+        }
+        let mut tones = BTreeMap::<_, Vec<_>>::new();
         let mut entries = Vec::new();
-        let mut add = |name: String, value: &str, aliases, keywords| {
+        let mut add = |name: String, value: &str, aliases, shortcode_count, keywords| {
             entries.push(Entry {
                 key: fold(&name),
                 reaction: Reaction {
@@ -124,11 +133,12 @@ impl Catalog {
                     value: value.into(),
                 },
                 aliases,
+                shortcode_count,
                 keywords,
             });
         };
         for (name, value) in &settings.shortcuts {
-            add(name.clone(), value, vec![], vec![]);
+            add(name.clone(), value, vec![], 0, vec![]);
         }
         for emoji in emojis::iter() {
             let chosen = variant(emoji, settings.gender);
@@ -137,18 +147,46 @@ impl Catalog {
                 .and_then(|mut tones| tones.nth(settings.skin_tone))
                 .unwrap_or(chosen);
             let mut aliases: Vec<_> = emoji.shortcodes().map(fold).collect();
+            let shortcode_count = aliases.len();
+            if let Some(names) = alternate.get(emoji.as_str()) {
+                aliases.extend(names.split('\t').map(fold));
+            }
             if emoji.as_str() == "🤙" {
                 aliases.push("hangloose".into());
+                aliases.push("shaka".into());
+            }
+            // Explicit variants should not fill the ordinary result list with five copies.
+            if let Some(variants) = emoji.skin_tones() {
+                for (i, toned) in variants.enumerate().skip(1) {
+                    let mut names = vec![fold(toned.name())];
+                    if let Some(extra) = alternate.get(toned.as_str()) {
+                        names.extend(extra.split('\t').map(fold));
+                    }
+                    if i <= 5 {
+                        names.extend(aliases.iter().map(|alias| format!("{alias}tone{i}")));
+                        if let Some((_, tone)) = toned.name().rsplit_once(": ") {
+                            let tone = fold(tone);
+                            names.extend(aliases.iter().map(|alias| format!("{alias}{tone}")));
+                        }
+                    }
+                    // Different shortcode lists can assign the same name to different glyphs.
+                    names.sort_unstable();
+                    names.dedup();
+                    for name in names {
+                        tones.entry(name).or_default().push(toned);
+                    }
+                }
             }
             add(
                 emoji.name().into(),
                 chosen.as_str(),
                 aliases,
+                shortcode_count,
                 keywords.remove(emoji.as_str()).unwrap_or_default(),
             );
         }
         for &(name, value) in FACES {
-            add(readable(name), value, vec![], vec![]);
+            add(readable(name), value, vec![], 0, vec![]);
         }
         // Keep postings in catalog order so filtering never changes tie breaks.
         let mut pairs = HashMap::<_, Vec<usize>>::new();
@@ -167,7 +205,11 @@ impl Catalog {
                 }
             }
         }
-        Self { entries, pairs }
+        Self {
+            entries,
+            pairs,
+            tones,
+        }
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<Reaction> {
@@ -193,44 +235,67 @@ impl Catalog {
             .array_windows::<2>()
             .map(|pair| self.pairs.get(pair).map(Vec::as_slice).unwrap_or_default())
             .min_by_key(|ids| ids.len());
-        match candidates {
-            Some(ids) => Self::rank(ids.iter().map(|&i| &self.entries[i]), query, term, limit),
-            None => Self::rank(self.entries.iter(), query, term, limit),
+        let mut results = match candidates {
+            Some(ids) => Self::rank(ids.iter().map(|&i| &self.entries[i]), query, &term, limit),
+            None => Self::rank(self.entries.iter(), query, &term, limit),
+        };
+        if results.is_empty() && !term.is_empty() {
+            let variants = self
+                .tones
+                .range(term.clone()..)
+                .take_while(|(name, _)| name.starts_with(&term))
+                .flat_map(|(_, choices)| choices);
+            for emoji in variants {
+                if results.len() == limit {
+                    break;
+                }
+                if !results.iter().any(|r| r.value == emoji.as_str()) {
+                    results.push(Reaction {
+                        name: emoji.name().into(),
+                        value: emoji.as_str().into(),
+                    });
+                }
+            }
         }
+        results
     }
 
     fn rank<'a>(
         entries: impl Iterator<Item = &'a Entry>,
         query: &str,
-        term: String,
+        term: &str,
         limit: usize,
     ) -> Vec<Reaction> {
         let mut exact = vec![];
+        let mut alternate = vec![];
         let mut prefix = vec![];
         let mut keyword = vec![];
         let mut other = vec![];
         let mut related = vec![];
         for entry in entries {
-            let bucket = if entry.key == term
-                || entry.reaction.value == query
-                || entry.aliases.contains(&term)
-            {
+            let bucket = if entry.key == term || entry.reaction.value == query {
                 &mut exact
+            } else if let Some(index) = entry.aliases.iter().position(|alias| alias == term) {
+                // An imported alias must not take over an existing shortcode.
+                if index < entry.shortcode_count {
+                    &mut exact
+                } else {
+                    &mut alternate
+                }
             } else if prefix.len() >= limit {
                 continue;
-            } else if entry.key.starts_with(&term)
-                || entry.aliases.iter().any(|key| key.starts_with(&term))
+            } else if entry.key.starts_with(term)
+                || entry.aliases.iter().any(|key| key.starts_with(term))
             {
                 &mut prefix
-            } else if entry.keywords.contains(&term) {
+            } else if entry.keywords.iter().any(|word| word == term) {
                 &mut keyword
             } else if other.len() < limit
-                && (entry.key.contains(&term)
-                    || entry.aliases.iter().any(|key| key.contains(&term)))
+                && (entry.key.contains(term) || entry.aliases.iter().any(|key| key.contains(term)))
             {
                 &mut other
             } else if related.len() < limit
-                && entry.keywords.iter().any(|word| word.starts_with(&term))
+                && entry.keywords.iter().any(|word| word.starts_with(term))
             {
                 &mut related
             } else {
@@ -240,6 +305,7 @@ impl Catalog {
         }
         exact
             .into_iter()
+            .chain(alternate)
             .chain(prefix)
             .chain(keyword)
             .chain(other)
