@@ -99,6 +99,8 @@ impl Picker {
             self.query = TextEdit::new(&format!("{}shrug", self.settings.trigger));
         }
         self.query.focused = true;
+        #[cfg(target_os = "linux")]
+        history::reload();
         self.refresh();
         if let Some(token) = token {
             self.handle.activate(token)

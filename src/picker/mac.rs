@@ -172,13 +172,18 @@ extern "C" fn shrug_show_settings(klipy: bool) {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn shrug_inserted() {
+unsafe extern "C" fn shrug_inserted(value: *const c_char) {
+    let value = unsafe { CStr::from_ptr(value) }
+        .to_string_lossy()
+        .into_owned();
     INPUT.with_borrow(|slot| {
         if let Some(i) = slot {
-            i.handle.update(|s, tx| {
+            i.handle.update(move |s, tx| {
                 if matches!(s.screen, Screen::Setup(setup::Step::Trial)) {
                     s.step(setup::Step::Inserted, tx);
                     s.handle.open();
+                } else {
+                    history::record(&value);
                 }
             })
         }

@@ -1,6 +1,8 @@
 use crate::settings::{Gender, Settings};
 use std::collections::{BTreeMap, HashMap};
 
+pub mod history;
+
 const FACES: &[(&str, &str)] = &[
     ("shrug", r"¯\_(ツ)_/¯"),
     ("shrug-ascii", r"\_(' ' )_/"),
@@ -62,6 +64,7 @@ fn fold(s: &str) -> String {
 
 struct Entry {
     reaction: Reaction,
+    face: bool,
     key: String,
     aliases: Vec<String>,
     shortcode_count: usize,
@@ -125,9 +128,10 @@ impl Catalog {
         }
         let mut tones = BTreeMap::<_, Vec<_>>::new();
         let mut entries = Vec::new();
-        let mut add = |name: String, value: &str, aliases, shortcode_count, keywords| {
+        let mut add = |name: String, value: &str, aliases, shortcode_count, keywords, face| {
             entries.push(Entry {
                 key: fold(&name),
+                face,
                 reaction: Reaction {
                     name,
                     value: value.into(),
@@ -138,7 +142,7 @@ impl Catalog {
             });
         };
         for (name, value) in &settings.shortcuts {
-            add(name.clone(), value, vec![], 0, vec![]);
+            add(name.clone(), value, vec![], 0, vec![], false);
         }
         for emoji in emojis::iter() {
             let chosen = variant(emoji, settings.gender);
@@ -183,10 +187,11 @@ impl Catalog {
                 aliases,
                 shortcode_count,
                 keywords.remove(emoji.as_str()).unwrap_or_default(),
+                false,
             );
         }
         for &(name, value) in FACES {
-            add(readable(name), value, vec![], 0, vec![]);
+            add(readable(name), value, vec![], 0, vec![], true);
         }
         // Keep postings in catalog order so filtering never changes tie breaks.
         let mut pairs = HashMap::<_, Vec<usize>>::new();
@@ -214,12 +219,20 @@ impl Catalog {
 
     pub fn search(&self, query: &str, limit: usize) -> Vec<Reaction> {
         if query.is_empty() {
-            return self
-                .entries
-                .iter()
-                .take(limit)
-                .map(|e| e.reaction.clone())
-                .collect();
+            let mut rows = history::favourites(limit);
+            let favourites = rows.len();
+            for entry in &self.entries {
+                if rows.len() == limit {
+                    break;
+                }
+                if !rows[..favourites]
+                    .iter()
+                    .any(|r| r.value == entry.reaction.value)
+                {
+                    rows.push(entry.reaction.clone());
+                }
+            }
+            return rows;
         }
         // A pasted glyph already expresses the desired gender and skin tone.
         if let Some(emoji) = emojis::get(query) {
@@ -266,6 +279,9 @@ impl Catalog {
         term: &str,
         limit: usize,
     ) -> Vec<Reaction> {
+        // Inline only displays four or five rows. Rank the same shortlist everywhere.
+        const SHORTLIST: usize = 10;
+        let scan = limit.max(SHORTLIST);
         let mut exact = vec![];
         let mut alternate = vec![];
         let mut prefix = vec![];
@@ -282,7 +298,7 @@ impl Catalog {
                 } else {
                     &mut alternate
                 }
-            } else if prefix.len() >= limit {
+            } else if prefix.len() >= scan {
                 continue;
             } else if entry.key.starts_with(term)
                 || entry.aliases.iter().any(|key| key.starts_with(term))
@@ -290,28 +306,33 @@ impl Catalog {
                 &mut prefix
             } else if entry.keywords.iter().any(|word| word == term) {
                 &mut keyword
-            } else if other.len() < limit
+            } else if other.len() < scan
                 && (entry.key.contains(term) || entry.aliases.iter().any(|key| key.contains(term)))
             {
                 &mut other
-            } else if related.len() < limit
+            } else if related.len() < scan
                 && entry.keywords.iter().any(|word| word.starts_with(term))
             {
                 &mut related
             } else {
                 continue;
             };
-            bucket.push(&entry.reaction);
+            bucket.push(entry);
         }
-        exact
+        let mut matches = exact
             .into_iter()
             .chain(alternate)
             .chain(prefix)
             .chain(keyword)
             .chain(other)
-            .chain(related)
+            .chain(related);
+        let mut first: Vec<_> = matches.by_ref().take(SHORTLIST).collect();
+        history::promote(&mut first, term, query);
+        first
+            .into_iter()
+            .chain(matches)
             .take(limit)
-            .cloned()
+            .map(|e| e.reaction.clone())
             .collect()
     }
 }

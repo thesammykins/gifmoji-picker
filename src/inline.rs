@@ -1,5 +1,5 @@
 use crate::{
-    reactions::{Catalog, Reaction},
+    reactions::{Catalog, Reaction, history},
     settings::Settings,
 };
 use ibus_engine::ibus::{
@@ -15,6 +15,7 @@ impl IBusFactory<Engine> for Factory {
             return Err(name);
         }
         let settings = Settings::load().map_err(|e| e.to_string())?;
+        history::reload();
         Ok(Engine {
             catalog: Catalog::new(&settings),
             settings,
@@ -71,14 +72,17 @@ impl Engine {
         Ok(())
     }
     async fn finish(&mut self, se: &SignalEmitter<'_>, index: Option<usize>) -> fdo::Result<()> {
-        let value = index
+        let selected = index
             .and_then(|i| self.matches.get(i))
-            .map(|r| r.value.clone())
-            .unwrap_or_else(|| self.pending.clone());
+            .map(|r| r.value.clone());
+        let value = selected.as_ref().unwrap_or(&self.pending).clone();
         self.clear();
         self.display(se).await?;
         if !value.is_empty() {
             Self::commit_text(se, value).await?;
+            if let Some(value) = selected {
+                history::record(&value);
+            }
         }
         Ok(())
     }
@@ -174,6 +178,7 @@ impl IBusEngine for Engine {
         self.display(&se).await
     }
     async fn focus_in(&mut self, _: SignalEmitter<'_>, _: &ObjectServer) -> fdo::Result<()> {
+        history::reload();
         if let Ok(updated) = Settings::load() {
             if updated.catalog_changed(&self.settings) {
                 self.catalog = Catalog::new(&updated);

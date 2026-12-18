@@ -1,6 +1,6 @@
 use crate::{
     klipy,
-    reactions::{Catalog, Reaction},
+    reactions::{Catalog, Reaction, history},
     settings::{Settings, identity},
 };
 use rune::{
@@ -63,7 +63,6 @@ struct Picker {
     field: TextEdit,
     expansion: TextEdit,
     catalog: Catalog,
-    all: Vec<Reaction>,
     settings: Settings,
     handle: AppHandle<Self>,
     query: TextEdit,
@@ -88,13 +87,6 @@ impl Picker {
         )
     }
 
-    fn results(&self) -> &[Reaction] {
-        if self.term().is_empty() {
-            &self.all
-        } else {
-            &self.rows
-        }
-    }
     fn term(&self) -> &str {
         self.query
             .text
@@ -127,7 +119,7 @@ impl Picker {
         }
     }
     fn count(&self) -> usize {
-        self.results().len() + usize::from(self.gif_action().is_some())
+        self.rows.len() + usize::from(self.gif_action().is_some())
     }
     fn query_changed(&mut self, tx: &mut Tx) {
         self.refresh();
@@ -154,25 +146,23 @@ impl Picker {
             self.message = "Search KLIPY";
             return;
         }
-        if !self.term().is_empty() {
-            self.rows = self.catalog.search(self.term(), usize::MAX);
-            if self.settings_result() {
-                self.rows.retain(|r| r.name != "gear");
-                self.rows.insert(
-                    0,
-                    Reaction {
-                        name: "gear".into(),
-                        value: "⚙️".into(),
-                    },
-                );
-                self.rows.insert(
-                    0,
-                    Reaction {
-                        name: "Settings".into(),
-                        value: "⚙︎".into(),
-                    },
-                );
-            }
+        self.rows = self.catalog.search(self.term(), usize::MAX);
+        if self.settings_result() {
+            self.rows.retain(|r| r.name != "gear");
+            self.rows.insert(
+                0,
+                Reaction {
+                    name: "gear".into(),
+                    value: "⚙️".into(),
+                },
+            );
+            self.rows.insert(
+                0,
+                Reaction {
+                    name: "Settings".into(),
+                    value: "⚙︎".into(),
+                },
+            );
         }
         self.message = if self.count() == 0 { "No matches" } else { "" };
     }
@@ -221,8 +211,7 @@ impl Picker {
             }
             self.copying = None;
         }
-        if let Some(item) = self.results().get(index) {
-            #[cfg(target_os = "macos")]
+        if let Some(item) = self.rows.get(index) {
             let copied = item.value.clone();
             let value = item.value.clone();
             self.gif_due = None;
@@ -235,7 +224,8 @@ impl Picker {
                         s.step(setup::Step::Paste, _tx);
                         return;
                     }
-                    s.handle.hide()
+                    s.handle.hide();
+                    history::record(&copied);
                 } else {
                     s.message = "Couldn’t copy selection"
                 }
@@ -725,7 +715,7 @@ fn picker_content(s: &Picker, cx: &mut Cx<Picker>) -> El {
     let mut results = col().w_full().gap(2.);
     let start = (s.selected / PAGE * PAGE).min(s.count().saturating_sub(PAGE));
     for i in (start..s.count()).take(PAGE) {
-        let item = s.result_index(i).map(|index| &s.results()[index]);
+        let item = s.result_index(i).map(|index| &s.rows[index]);
         let label = match item {
             Some(item) => item.name.clone(),
             None => format!("Search KLIPY for “{}”", s.term()),
@@ -937,6 +927,7 @@ pub fn run(settings: Settings) {
     app.init(move || {
         let mut query = TextEdit::new("");
         query.focused = true;
+        history::reload();
         let catalog = Catalog::new(&settings);
         let mut s = Picker {
             placement: None,
@@ -952,7 +943,6 @@ pub fn run(settings: Settings) {
             field: TextEdit::new(""),
             expansion: TextEdit::new(""),
             recording: false,
-            all: catalog.search("", usize::MAX),
             catalog,
             settings,
             handle,

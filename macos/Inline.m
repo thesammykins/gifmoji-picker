@@ -10,7 +10,7 @@ extern bool shrug_gifs(const char *, void *);
 extern void shrug_preview(const char *, void *);
 extern void shrug_download_gif(const char *, void *);
 extern void shrug_show_settings(bool);
-extern void shrug_inserted(void);
+extern void shrug_inserted(const char *);
 
 bool inline_trusted(void) { return AXIsProcessTrusted(); }
 
@@ -698,7 +698,7 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
             [self queueRefresh];
         }
     });
-    shrug_inserted();
+    shrug_inserted(value.UTF8String);
 }
 
 - (BOOL)pasteGIF:(NSData *)gif url:(NSString *)value command:(id)paste {

@@ -47,7 +47,6 @@ impl Picker {
         }
         if next.catalog_changed(&self.settings) {
             self.catalog = Catalog::new(&next);
-            self.all = self.catalog.search("", usize::MAX);
         }
         self.settings = next;
         #[cfg(target_os = "macos")]
