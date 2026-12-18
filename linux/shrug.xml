@@ -2,7 +2,7 @@
   <name>org.freedesktop.IBus.Shrug</name>
   <description>Shrug reactions</description>
   <exec>/usr/local/bin/shrug --ibus</exec>
-  <version>0.3.0</version>
+  <version>0.3.1</version>
   <engines>
     <engine>
       <name>shrug</name>
