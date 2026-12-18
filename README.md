@@ -95,3 +95,17 @@ sudo install -m644 linux/shrug.xml /usr/share/ibus/component/shrug.xml
 ```
 
 `cargo run --locked -- --config` prints the path to `settings.json`. If you edit it by hand, restart Shrug to pick up the changes. For example, `"trigger": "::"` sets a doubled colon and `"shortcuts": {"brb": "Back in five"}` adds a text expansion.
+
+### Sign and notarise a macOS release
+
+Use a trusted ZIP from `macos/package.sh` or the matching GitHub build. Check its SHA-256 against the build before signing. Run these steps on macOS with Xcode installed and `APPLE_TEAM_ID` set. The normal GitHub build stays ad hoc signed and needs no secrets.
+
+1. Sign with **Developer ID Application**. Set `DEVELOPER_ID_SHA1` to the identity hash from `security find-identity -v -p codesigning` on the Mac holding the private key. Alternatively, leave it unset to use Xcode automatic signing. Cloud signing needs [Developer ID access](https://developer.apple.com/help/account/certificates/cloud-managed-certificates/). If `ASC_KEY_PATH` is unset, Xcode uses the signed-in account.
+2. Submit the signed ZIP using an App Store Connect team key (`ASC_KEY_PATH`, `ASC_KEY_ID`, `ASC_ISSUER_ID`). You can transfer just the signed ZIP to another Mac for this step. The signing private key stays on the first Mac.
+
+```sh
+./macos/notarize.sh sign target/Shrug-0.3.0-arm64.zip
+./macos/notarize.sh submit target/Shrug-0.3.0-arm64-signed.zip
+```
+
+Keep the submission ID. If the wait times out or stapling fails, append the ID to the same `submit` command to resume without uploading again. If the upload was interrupted before you got an ID, check `xcrun notarytool history` with the same credentials first. Distribute only the `-signed-notarized.zip` produced after Apple accepts the submission and the extracted app passes signature, ticket and Gatekeeper checks.
