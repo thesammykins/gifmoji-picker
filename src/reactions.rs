@@ -319,6 +319,20 @@ impl Catalog {
             };
             bucket.push(entry);
         }
+        // A lowercase country alias like `jo` can also start a primary shortcode
+        // like `joy`. Keep the flag one arrow away; `JO` still asks for it first.
+        if query.len() == 2
+            && query.bytes().all(|b| b.is_ascii_lowercase())
+            && let [flag] = alternate.as_mut_slice()
+            && flag.reaction.name.starts_with("flag: ")
+            && let Some(first) = prefix.first_mut()
+            && !first.reaction.name.starts_with("flag: ")
+            && first.aliases[..first.shortcode_count]
+                .iter()
+                .any(|alias| alias.starts_with(term))
+        {
+            std::mem::swap(flag, first);
+        }
         let mut matches = exact
             .into_iter()
             .chain(alternate)
