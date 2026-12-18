@@ -22,6 +22,7 @@ impl IBusFactory<Engine> for Factory {
             pending: String::new(),
             matches: vec![],
             selected: 0,
+            held: None,
         })
     }
 }
@@ -44,10 +45,12 @@ struct Engine {
     pending: String,
     matches: Vec<Reaction>,
     selected: usize,
+    held: Option<Keysym>,
 }
 
 impl Engine {
     fn clear(&mut self) {
+        self.held = None;
         self.pending.clear();
         self.matches.clear();
         self.selected = 0;
@@ -97,7 +100,25 @@ impl IBusEngine for Engine {
         _: KeyCode,
         state: IBusModifierState,
     ) -> fdo::Result<bool> {
-        if state.release() || matches!(key, Keysym::Shift_L | Keysym::Shift_R) {
+        if self.held == Some(key) {
+            if state.release() {
+                self.held = None;
+            }
+            return Ok(true);
+        }
+        if state.release()
+            || matches!(
+                key,
+                Keysym::Shift_L
+                    | Keysym::Shift_R
+                    | Keysym::Control_L
+                    | Keysym::Control_R
+                    | Keysym::Alt_L
+                    | Keysym::Alt_R
+                    | Keysym::Super_L
+                    | Keysym::Super_R
+            )
+        {
             return Ok(false);
         }
         let modified = state.control() || state.mod1() || state.mod4() || state.super_();
@@ -115,6 +136,35 @@ impl IBusEngine for Engine {
             return Ok(true);
         }
         let n = self.matches.len();
+        if n > 0 && (modified || state.shift()) {
+            let name = match key {
+                Keysym::BackSpace => "backspace".into(),
+                Keysym::Delete => "delete".into(),
+                Keysym::space => "space".into(),
+                _ => ch.map(|c| c.to_string()).unwrap_or_default(),
+            };
+            if crate::settings::chord(
+                &name,
+                state.control(),
+                state.mod4() || state.super_(),
+                state.mod1(),
+                state.shift(),
+            ) == self.settings.forget_hotkey
+            {
+                self.held = Some(key);
+                match history::forget(&self.matches[self.selected].value) {
+                    Ok(true) => {
+                        let term = &self.pending[self.settings.trigger.len()..];
+                        self.matches = self.catalog.search(term, 5);
+                        self.selected = self.selected.min(self.matches.len().saturating_sub(1));
+                        self.display(&se).await?;
+                    }
+                    Ok(false) => (),
+                    Err(err) => eprintln!("Couldn’t forget favourite: {err}"),
+                }
+                return Ok(true);
+            }
+        }
         if modified {
             self.finish(&se, None).await?;
             return Ok(false);

@@ -91,7 +91,7 @@ impl Picker {
             self.guide.from_setup = false;
         }
         self.screen = Screen::Search;
-        self.recording = false;
+        self.recording = None;
         self.field = TextEdit::new("");
         self.query = TextEdit::new("");
         #[cfg(target_os = "macos")]

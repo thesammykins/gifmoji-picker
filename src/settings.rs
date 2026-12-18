@@ -67,6 +67,7 @@ pub struct Settings {
     pub inline: bool,
     pub excluded_apps: Vec<String>,
     pub hotkey: String,
+    pub forget_hotkey: String,
     pub trigger: String,
     pub gif_position: GifPosition,
     pub mixed_gifs: bool,
@@ -92,6 +93,7 @@ impl Default for Settings {
             theme: Theme::System,
             inline: true,
             hotkey: "ctrl+shift+space".into(),
+            forget_hotkey: "shift+backspace".into(),
             excluded_apps: vec!["Discord".into(), "Slack".into()],
             trigger: ":".into(),
             gif_position: GifPosition::AfterBestMatch,
@@ -109,6 +111,33 @@ pub fn path() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("No config directory"))?
         .config_dir()
         .join("settings.json"))
+}
+
+pub fn chord(key: &str, ctrl: bool, logo: bool, alt: bool, shift: bool) -> String {
+    let mut result = String::new();
+    for (held, label) in [
+        (ctrl, "ctrl+"),
+        (logo, "super+"),
+        (alt, "alt+"),
+        (shift, "shift+"),
+    ] {
+        if held {
+            result.push_str(label);
+        }
+    }
+    result.push_str(&key.to_ascii_lowercase());
+    result
+}
+
+pub fn valid_forget_chord(value: &str) -> bool {
+    let Some((mods, key)) = value.rsplit_once('+') else {
+        return false;
+    };
+    let held = |name| mods.split('+').any(|m| m == name);
+    (matches!(key, "backspace" | "delete")
+        || (mods != "shift"
+            && (key == "space" || key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric())))
+        && chord(key, held("ctrl"), held("super"), held("alt"), held("shift")) == value
 }
 
 impl Settings {
@@ -164,6 +193,9 @@ impl Settings {
 
     fn validate(&self) -> io::Result<()> {
         let s = self;
+        if !valid_forget_chord(&s.forget_hotkey) || s.hotkey == s.forget_hotkey {
+            return Err(io::Error::other("Invalid or conflicting forget shortcut"));
+        }
         if s.gif_position == GifPosition::AfterThree || s.mixed_position == GifPosition::Last {
             return Err(io::Error::other("Invalid GIF position"));
         }

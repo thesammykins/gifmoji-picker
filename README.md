@@ -25,6 +25,10 @@ With inline suggestions on, **Enter** replaces the shortcut directly in your tex
 
 ## Make it yours
 
+Pick 😂 a few times with `:joy` and it moves up when you search for `:laugh` too. Open the picker with an empty search or type `::` with the double trigger enabled to see your favourites. Shrug keeps the history on your device and gives older picks less weight over time.
+
+Highlight a reaction and press **Shift+Backspace** (⇧⌫ on Mac) to forget it without changing your search. You can still find it by name. Change the shortcut in **Settings → Keyboard → Forget favourite**, or clear the whole history in **Settings → Emoji defaults → Reset learned favourites**.
+
 Click the cog or search for `settings` and press **Enter**.
 
 - Choose a default skin tone and **Neutral**, **Female** or **Male** under **Settings → Emoji defaults**. Shrug uses your system emoji font.

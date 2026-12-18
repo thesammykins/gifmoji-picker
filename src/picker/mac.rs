@@ -107,6 +107,28 @@ unsafe extern "C" fn shrug_permits(app: *const c_char, bundle: *const c_char) ->
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn shrug_forget_key(
+    key: *const c_char,
+    ctrl: bool,
+    logo: bool,
+    alt: bool,
+    shift: bool,
+) -> bool {
+    let key = unsafe { CStr::from_ptr(key) }.to_string_lossy();
+    INPUT.with_borrow(|slot| {
+        slot.as_ref().is_some_and(|i| {
+            i.settings.forget_hotkey == crate::settings::chord(&key, ctrl, logo, alt, shift)
+        })
+    })
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn shrug_forget(value: *const c_char) -> i32 {
+    let value = unsafe { CStr::from_ptr(value) }.to_string_lossy();
+    history::forget(&value).map(i32::from).unwrap_or(-1)
+}
+
+#[unsafe(no_mangle)]
 unsafe extern "C" fn shrug_matches(
     term: *const c_char,
     action: *mut usize,

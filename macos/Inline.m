@@ -11,6 +11,8 @@ extern void shrug_preview(const char *, void *);
 extern void shrug_download_gif(const char *, void *);
 extern void shrug_show_settings(bool);
 extern void shrug_inserted(const char *);
+extern bool shrug_forget_key(const char *, bool, bool, bool, bool);
+extern int shrug_forget(const char *);
 
 bool inline_trusted(void) { return AXIsProcessTrusted(); }
 
@@ -252,6 +254,7 @@ static id pasteCommand(AXUIElementRef app) {
 - (void)focus;
 - (void)queueRefresh;
 - (void)dismiss;
+- (BOOL)forget:(CGEventRef)event;
 - (BOOL)navigate:(int)key shift:(BOOL)shift;
 @end
 
@@ -271,6 +274,8 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     if (type == kCGEventTapDisabledByTimeout) [suggestions dismiss];
     if (type != kCGEventKeyDown) return event;
     CGEventFlags flags = CGEventGetFlags(event);
+    if ((flags & (kCGEventFlagMaskShift | kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate)) &&
+        [suggestions forget:event]) return NULL;
     if (flags & (kCGEventFlagMaskCommand | kCGEventFlagMaskControl | kCGEventFlagMaskAlternate)) return event;
     return [suggestions navigate:(int)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode) shift:(flags & kCGEventFlagMaskShift) != 0] ? NULL : event;
 }
@@ -806,6 +811,37 @@ static CGEventRef navigate(CGEventTapProxy proxy, CGEventType type, CGEventRef e
     if (pasting) return;
     selected = sender.tag;
     [self insertLinkOnly:NO];
+}
+- (BOOL)forget:(CGEventRef)event {
+    if (!panel.visible || selected >= rows.count) return NO;
+    CGEventFlags flags = CGEventGetFlags(event);
+    NSString *name;
+    switch (CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)) {
+        case kVK_Delete: name = @"backspace"; break;
+        case kVK_ForwardDelete: name = @"delete"; break;
+        case kVK_Space: name = @"space"; break;
+        default: name = [NSEvent eventWithCGEvent:event].charactersIgnoringModifiers;
+    }
+    if (!name.length || !shrug_forget_key(name.UTF8String, (flags & kCGEventFlagMaskControl) != 0,
+        (flags & kCGEventFlagMaskCommand) != 0, (flags & kCGEventFlagMaskAlternate) != 0,
+        (flags & kCGEventFlagMaskShift) != 0)) return NO;
+    if (![self validSelection]) { [self dismiss]; return NO; }
+    if (pasting || localRows || NSLocationInRange(selected, gifRows) ||
+        CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat)) return YES;
+    NSString *value = rows[selected][0];
+    if (!value.length || [value isEqual:@"⚙︎"]) return YES;
+    int result = shrug_forget(value.UTF8String);
+    if (result < 0) NSBeep();
+    if (result > 0) {
+        NSUInteger index = selected;
+        token = nil;
+        [self refresh];
+        if (rows.count) {
+            selected = MIN(index, rows.count - 1);
+            [self highlight];
+        }
+    }
+    return YES;
 }
 - (BOOL)navigate:(int)key shift:(BOOL)shift {
     if (!rows.count) return NO;

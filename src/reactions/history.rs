@@ -89,7 +89,23 @@ pub fn record(value: &str) {
     }
 }
 
-fn save(value: &str) -> io::Result<()> {
+pub fn has_history() -> bool {
+    !PICKS.read().unwrap().is_empty()
+}
+
+pub fn forget(value: &str) -> io::Result<bool> {
+    if !PICKS.read().unwrap().iter().any(|p| p.value == value) {
+        return Ok(false);
+    }
+    update(|picks, _| picks.retain(|p| p.value != value))?;
+    Ok(true)
+}
+
+pub fn reset() -> io::Result<()> {
+    update(|picks, _| picks.clear())
+}
+
+fn update(change: impl FnOnce(&mut Vec<Pick>, u64)) -> io::Result<()> {
     let path = crate::settings::path()?.with_file_name("usage.json");
     let dir = path.parent().unwrap();
     // IBus and the picker can commit independently. Merge under the same lock.
@@ -101,23 +117,29 @@ fn save(value: &str) -> io::Result<()> {
     lock.lock()?;
     let now = now();
     let mut picks = read(&path, now)?;
-    if let Some(pick) = picks.iter_mut().find(|p| p.value == value) {
-        pick.score = (pick.weight(now) + 1.).min(6.);
-        pick.last = now;
-    } else {
-        picks.truncate(CAPACITY - 1);
-        picks.push(Pick {
-            value: value.into(),
-            score: 1.,
-            last: now,
-        });
-    }
-    sort(&mut picks, now);
+    change(&mut picks, now);
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(tmp.as_file_mut(), &picks)?;
     tmp.persist(path)?;
     *PICKS.write().unwrap() = picks;
     Ok(())
+}
+
+fn save(value: &str) -> io::Result<()> {
+    update(|picks, now| {
+        if let Some(pick) = picks.iter_mut().find(|p| p.value == value) {
+            pick.score = (pick.weight(now) + 1.).min(6.);
+            pick.last = now;
+        } else {
+            picks.truncate(CAPACITY - 1);
+            picks.push(Pick {
+                value: value.into(),
+                score: 1.,
+                last: now,
+            });
+        }
+        sort(picks, now);
+    })
 }
 
 pub(super) fn favourites(limit: usize) -> Vec<Reaction> {

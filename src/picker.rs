@@ -19,6 +19,12 @@ mod setup;
 mod tray;
 
 const PAGE: usize = 5;
+#[derive(Clone, Copy, PartialEq)]
+enum Binding {
+    Open,
+    Forget,
+}
+
 enum Screen {
     #[cfg(target_os = "macos")]
     Setup(setup::Step),
@@ -26,6 +32,7 @@ enum Screen {
     Settings,
     Keyboard,
     EmojiDefaults,
+    ConfirmReset,
     Shortcuts {
         removed: Option<(String, String)>,
     },
@@ -59,7 +66,7 @@ struct Picker {
     tray: Option<rune::Tray>,
     shortcut: Option<rune::ShortcutId>,
     login: rune::LoginItemStatus,
-    recording: bool,
+    recording: Option<Binding>,
     field: TextEdit,
     expansion: TextEdit,
     catalog: Catalog,
@@ -354,11 +361,39 @@ impl Picker {
         }
         changed
     }
-    fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
-        if self.recording {
-            self.record(event);
+    fn capture(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
+        if let Some(binding) = self.recording {
+            if !tx.key_repeat() {
+                self.record(event, binding);
+            }
             return true;
         }
+        if !matches!(self.screen, Screen::Search)
+            || self.count() == 0
+            || !preferences::chord(event).is_some_and(|key| key == self.settings.forget_hotkey)
+        {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        if self.copying.is_some() || self.guide.practice {
+            return true;
+        }
+        if !tx.key_repeat()
+            && let Some(index) = self.result_index(self.selected)
+        {
+            let selected = self.selected;
+            match history::forget(&self.rows[index].value) {
+                Ok(true) => {
+                    self.query_changed(tx);
+                    self.selected = selected.min(self.count().saturating_sub(1));
+                }
+                Ok(false) => (),
+                Err(_) => self.message = "Couldn’t forget favourite",
+            }
+        }
+        true
+    }
+    fn key(&mut self, event: &KeyEvent, tx: &mut Tx) -> bool {
         if event.is_command(',') {
             self.preferences(tx);
             return true;
@@ -400,6 +435,11 @@ impl Picker {
 
     fn back(&mut self, tx: &mut Tx) {
         tx.motion(rune::Spring::new(0.19, 0.));
+        if matches!(self.screen, Screen::ConfirmReset) {
+            self.screen = Screen::EmojiDefaults;
+            self.message = "";
+            return;
+        }
         if matches!(self.screen, Screen::ConfirmKeyRemoval) {
             self.screen = Screen::Klipy;
             return;
@@ -410,7 +450,7 @@ impl Picker {
         }
         self.message = "";
         self.field = TextEdit::new("");
-        self.recording = false;
+        self.recording = None;
         if matches!(self.screen, Screen::Add { .. }) {
             self.screen = Screen::Exclusions { removed: None };
         } else if matches!(self.screen, Screen::Settings) {
@@ -903,6 +943,7 @@ pub fn run(settings: Settings) {
         on_key: Some(Picker::key),
         ..AppSpec::without_init("Shrug", (364., 346.), view)
     })
+    .on_key_capture(Picker::capture)
     .on_placement(|s, placement, _| {
         s.placement = Some(placement);
         false
@@ -942,7 +983,7 @@ pub fn run(settings: Settings) {
             login: rune::login_item_status(),
             field: TextEdit::new(""),
             expansion: TextEdit::new(""),
-            recording: false,
+            recording: None,
             catalog,
             settings,
             handle,

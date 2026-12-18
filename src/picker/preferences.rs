@@ -4,6 +4,27 @@ use rune::{LoginItemStatus, Spring, Transition};
 
 const HANDS: [&str; 6] = ["👋", "👋🏻", "👋🏼", "👋🏽", "👋🏾", "👋🏿"];
 
+pub(super) fn chord(e: &KeyEvent) -> Option<String> {
+    if !(e.mods.ctrl || e.mods.logo || e.mods.alt || e.mods.shift) {
+        return None;
+    }
+    let key = match &e.key {
+        Key::Command(c) => c.to_string(),
+        Key::Text(k) if k == " " => "space".into(),
+        Key::Text(k) => k.clone(),
+        Key::Backspace => "backspace".into(),
+        Key::Delete => "delete".into(),
+        _ => return None,
+    };
+    Some(crate::settings::chord(
+        &key,
+        e.mods.ctrl,
+        e.mods.logo,
+        e.mods.alt,
+        e.mods.shift,
+    ))
+}
+
 impl Picker {
     pub(super) fn emoji_defaults(&mut self, tx: &mut Tx) {
         tx.motion(Spring::new(0.19, 0.));
@@ -34,7 +55,7 @@ impl Picker {
         self.pending = None;
         self.gif_due = None;
         self.field = TextEdit::new("");
-        self.recording = false;
+        self.recording = None;
         self.message = "";
         self.screen = Screen::Settings;
     }
@@ -54,35 +75,35 @@ impl Picker {
         self.message = "";
         true
     }
-    pub(super) fn record(&mut self, e: &KeyEvent) {
+    pub(super) fn record(&mut self, e: &KeyEvent, binding: Binding) {
         if e.key == Key::Escape {
-            self.recording = false;
+            self.recording = None;
             self.message = "";
             return;
         }
-        let key = match &e.key {
-            Key::Command(c) => c.to_string(),
-            Key::Text(k) if k == " " => "space".into(),
-            Key::Text(k) => k.to_lowercase(),
-            _ => return,
+        let Some(chord) = chord(e) else {
+            self.message = "Use a key with a modifier";
+            return;
         };
-        let mut chord = String::new();
-        for (held, label) in [
-            (e.mods.ctrl, "ctrl+"),
-            (e.mods.logo, "super+"),
-            (e.mods.alt, "alt+"),
-            (e.mods.shift, "shift+"),
-        ] {
-            if held {
-                chord.push_str(label)
+        if binding == Binding::Forget {
+            if chord == self.settings.hotkey {
+                self.message = "Already used to open the picker";
+            } else if !crate::settings::valid_forget_chord(&chord) {
+                self.message = "Unsupported shortcut";
+            } else if self.change(|s| s.forget_hotkey = chord) {
+                self.recording = None;
             }
+            return;
         }
-        chord.push_str(&key);
+        if chord == self.settings.forget_hotkey {
+            self.message = "Already used to forget a favourite";
+            return;
+        }
         if !e.mods.ctrl && !e.mods.logo && !e.mods.alt {
             self.message = "Hold a modifier with the key";
             return;
         }
-        self.recording = false;
+        self.recording = None;
         let Ok(shortcut) = chord.parse::<rune::Shortcut>() else {
             self.message = "Unsupported shortcut";
             return;
@@ -171,6 +192,8 @@ fn hotkey(chord: &str) -> String {
             "alt" if cfg!(target_os = "macos") => "⌥".into(),
             "super" if cfg!(target_os = "macos") => "⌘".into(),
             "shift" if cfg!(target_os = "macos") => "⇧".into(),
+            "backspace" if cfg!(target_os = "macos") => "⌫".into(),
+            "delete" if cfg!(target_os = "macos") => "⌦".into(),
             "super" if cfg!(windows) => "Win".into(),
             other => {
                 let mut key = other.to_owned();
@@ -198,11 +221,13 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
             .center_y()
             .child(
                 text(label)
-                    .color(if label.starts_with("Remove") {
-                        Color::srgb(0xd44444)
-                    } else {
-                        accent
-                    })
+                    .color(
+                        if label.starts_with("Remove") || label.starts_with("Reset") {
+                            Color::srgb(0xd44444)
+                        } else {
+                            accent
+                        },
+                    )
                     .font(type_::BODY),
             )
     };
@@ -307,7 +332,7 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
     let title = match s.screen {
         Screen::Settings => "Settings",
         Screen::Keyboard => "Keyboard",
-        Screen::EmojiDefaults => "Emoji defaults",
+        Screen::EmojiDefaults | Screen::ConfirmReset => "Emoji defaults",
         Screen::Shortcuts { .. } => "Shortcuts",
         Screen::Klipy | Screen::ConfirmKeyRemoval => "GIF search",
         _ => unreachable!(),
@@ -436,31 +461,42 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
             }
         }
         Screen::Keyboard => {
-            body = body
-                .child(
-                    line("Open picker")
-                        .child(
-                            cap(&if s.recording {
-                                "Press shortcut…".to_owned()
-                            } else {
-                                hotkey(&s.settings.hotkey)
-                            })
-                            .shrink(),
-                        )
-                        .on_press(|s: &mut Picker| s.recording = !s.recording),
-                )
-                .child(
-                    row()
-                        .px(8.)
-                        .h(42.)
-                        .gap(16.)
-                        .center_y()
-                        .child(text("Trigger").color(t.text))
-                        .child(field("Trigger").on_submit(Picker::trigger))
-                        .child(button("Save").on_press(Picker::trigger)),
+            for (label, binding, key) in [
+                ("Open picker", Binding::Open, &s.settings.hotkey),
+                (
+                    "Forget favourite",
+                    Binding::Forget,
+                    &s.settings.forget_hotkey,
+                ),
+            ] {
+                let active = s.recording == Some(binding);
+                let name = if active {
+                    "Press shortcut…".to_owned()
+                } else {
+                    hotkey(key)
+                };
+                body = body.child(
+                    line(label)
+                        .label(format!("{label}, {name}"))
+                        .child(cap(&name).shrink())
+                        .on_press(move |s: &mut Picker| {
+                            s.message = "";
+                            s.recording = (!active).then_some(binding);
+                        }),
                 );
+            }
+            body = body.child(
+                row()
+                    .px(8.)
+                    .h(42.)
+                    .gap(16.)
+                    .center_y()
+                    .child(text("Trigger").color(t.text))
+                    .child(field("Trigger").on_submit(Picker::trigger))
+                    .child(button("Save").on_press(Picker::trigger)),
+            );
         }
-        Screen::EmojiDefaults => {
+        Screen::EmojiDefaults | Screen::ConfirmReset => {
             let mut genders = segments();
             for (label, gender) in [
                 ("Neutral", Gender::Neutral),
@@ -495,7 +531,7 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                 .unwrap_or_default();
             body = body
                 .child(
-                    row().min_h(108.).center().child(
+                    row().min_h(68.).center().child(
                         text(value)
                             .wrap_anywhere()
                             .shrink()
@@ -513,6 +549,35 @@ pub(super) fn view(s: &Picker, t: &tok::Theme, accent: Color) -> El {
                 .fill(t.bg)
                 .child(field("Try a shortcut"));
             body = body.child(example);
+            if matches!(s.screen, Screen::ConfirmReset) {
+                body = body.child(
+                    row()
+                        .center_y()
+                        .child(text("Reset all favourites?").color(t.text).shrink())
+                        .child(spacer())
+                        .child(button("Cancel").on_press(Picker::back))
+                        .child(button("Reset").on_press(|s: &mut Picker, tx: &mut Tx| {
+                            if history::reset().is_ok() {
+                                s.back(tx);
+                            } else {
+                                s.message = "Couldn’t reset favourites";
+                            }
+                        })),
+                );
+            } else if history::has_history() {
+                body = body.child(
+                    button("Reset learned favourites…")
+                        .on_press(|s: &mut Picker| s.screen = Screen::ConfirmReset),
+                );
+            } else {
+                body = body.child(
+                    row()
+                        .h(36.)
+                        .px(8.)
+                        .center_y()
+                        .child(text("No learned favourites").color(t.text)),
+                );
+            }
         }
         Screen::Shortcuts { .. } => {
             body = body.child(
